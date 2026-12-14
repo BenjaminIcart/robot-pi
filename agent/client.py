@@ -19,6 +19,7 @@ load_dotenv(os.path.join(BASE, ".env.local"))
 MICRO       = "plughw:CARD=Audio,DEV=0"
 HP          = "plughw:CARD=MAX98357A,DEV=0"
 SALLE       = "robot-pi"
+AGENT_NOM   = "droide"      # doit correspondre à agent_name dans agent.py
 PORT_WEB    = 8090
 GAIN_MICRO  = 12            # dB
 BOUTON_GPIO = 25            # broche 22 ; None pour désactiver
@@ -123,6 +124,7 @@ class Client:
         self.etat = "absent"
         self.appuye = False
         self.loop = None
+        self.dernier_appel = 0.0
 
     # --- diffusion vers la page web ---
     async def diffuser(self, msg):
@@ -143,6 +145,27 @@ class Client:
                 return p
         return None
 
+    # --- faire venir l'agent dans la salle ---
+    async def appeler_agent(self):
+        if self.agent() or time.monotonic() - self.dernier_appel < 20:
+            return                      # déjà là, ou appel récent en attente
+        self.dernier_appel = time.monotonic()
+        lk = api.LiveKitAPI(os.environ["LIVEKIT_URL"], os.environ["LIVEKIT_API_KEY"],
+                            os.environ["LIVEKIT_API_SECRET"])
+        try:
+            await lk.agent_dispatch.create_dispatch(
+                api.CreateAgentDispatchRequest(agent_name=AGENT_NOM, room=SALLE))
+            print("📨 Agent appelé dans la salle")
+        except Exception as e:
+            print("⚠️ Appel de l'agent impossible :", e)
+        finally:
+            await lk.aclose()
+
+    async def surveiller_agent(self):
+        while True:
+            await self.appeler_agent()
+            await asyncio.sleep(5)
+
     # --- appuyer pour parler ---
     async def appuyer(self, on):
         if on == self.appuye:
@@ -150,7 +173,7 @@ class Client:
         self.appuye = on
         a = self.agent()
         if not a:
-            print("⚠️ Pas d'agent dans la salle : lance agent/agent.py")
+            print("⚠️ Pas encore d'agent dans la salle (il arrive, ou agent.py n'est pas lancé)")
             return
         try:
             await self.room.local_participant.perform_rpc(
@@ -257,6 +280,7 @@ class Client:
         print(f"✅ Connecté à la salle « {SALLE} »")
         if self.agent():
             self.maj_etat(self.agent().attributes.get("lk.agent.state", "listening"))
+        asyncio.ensure_future(self.surveiller_agent())   # appelle l'agent et le rappelle s'il part
 
         # bouton physique
         if BOUTON_GPIO is not None:

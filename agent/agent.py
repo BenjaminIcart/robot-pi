@@ -99,7 +99,7 @@ class Droide(Agent):
 server = AgentServer()
 
 
-@server.rtc_session()
+@server.rtc_session(agent_name="droide")   # envoyé dans la salle par le client (dispatch explicite)
 async def entrypoint(ctx: JobContext) -> None:
     session = AgentSession(
         stt=inference.STT(STT_MODELE, language="fr"),
