@@ -117,7 +117,7 @@ b.addEventListener("pointerdown", () => presser(true));
 
 class Client:
     def __init__(self):
-        self.room = rtc.Room()
+        self.room = None            # créée dans lancer(), une fois la boucle asyncio démarrée
         self.yeux = Yeux()
         self.sockets = set()
         self.etat = "absent"
@@ -216,6 +216,7 @@ class Client:
 
     async def lancer(self):
         self.loop = asyncio.get_running_loop()
+        self.room = rtc.Room(loop=self.loop)
         room = self.room
 
         @room.on("track_subscribed")
