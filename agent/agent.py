@@ -4,12 +4,16 @@ Lancement :  python3 agent/agent.py start   (ou "dev" pour le rechargement auto)
 Le client (agent/client.py) envoie start_turn / end_turn quand on appuie sur le bouton.
 """
 import asyncio, json, os
+from datetime import datetime
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
+import aiohttp
 from dotenv import load_dotenv
 from livekit import rtc
 from livekit.agents import (
-    Agent, AgentServer, AgentSession, JobContext, ModelSettings,
-    TurnHandlingOptions, cli, inference,
+    Agent, AgentServer, AgentSession, JobContext, ModelSettings, RunContext,
+    TurnHandlingOptions, cli, function_tool, inference,
 )
 from livekit.agents.utils.audio import AudioByteStream
 
@@ -36,8 +40,40 @@ INSTRUCTIONS = (
     "au service de ton propriétaire. Tu parles uniquement français. "
     "Tes réponses sont lues à voix haute : fais des phrases courtes (1 à 3 phrases), "
     "sans emoji, sans liste, sans markdown ni caractères spéciaux. "
-    "Tu peux glisser de temps en temps une remarque sur tes circuits ou tes protocoles."
+    "Tu peux glisser de temps en temps une remarque sur tes circuits ou tes protocoles. "
+    "Tu as accès à internet grâce à tes outils : pour l'actualité, les infos récentes, "
+    "les prix, les résultats sportifs ou tout ce que tu ne sais pas avec certitude, "
+    "utilise la recherche web ; pour la météo, l'outil météo ; pour la date ou l'heure, "
+    "l'outil date_heure. Résume les résultats en une ou deux phrases, sans lire les adresses web."
 )
+
+FUSEAU = ZoneInfo("Europe/Paris")
+UA = {"User-Agent": "robot-pi/1.0 (droide majordome)"}
+METEO_CODES = {
+    0: "ciel dégagé", 1: "plutôt dégagé", 2: "partiellement nuageux", 3: "couvert",
+    45: "brouillard", 48: "brouillard givrant", 51: "bruine légère", 53: "bruine", 55: "forte bruine",
+    61: "pluie faible", 63: "pluie", 65: "forte pluie", 66: "pluie verglaçante", 67: "forte pluie verglaçante",
+    71: "neige faible", 73: "neige", 75: "forte neige", 77: "grains de neige",
+    80: "averses", 81: "averses", 82: "fortes averses", 85: "averses de neige", 86: "fortes averses de neige",
+    95: "orage", 96: "orage avec grêle", 99: "violent orage avec grêle",
+}
+
+
+async def get_json(url, params=None):
+    async with aiohttp.ClientSession(headers=UA, timeout=aiohttp.ClientTimeout(total=10)) as s:
+        async with s.get(url, params=params) as r:
+            r.raise_for_status()
+            return await r.json()
+
+
+def chercher_ddg(requete, actu):
+    from ddgs import DDGS
+    d = DDGS()
+    if actu:
+        res = d.news(requete, region="fr-fr", max_results=5)
+        return [f"{x.get('date', '')[:10]} {x.get('title', '')} : {x.get('body', '')}" for x in res]
+    res = d.text(requete, region="fr-fr", max_results=5)
+    return [f"{x.get('title', '')} : {x.get('body', '')}" for x in res]
 
 
 async def effet_droide(frames):
@@ -94,6 +130,81 @@ class Droide(Agent):
     async def tts_node(self, text, model_settings: ModelSettings):
         async for frame in effet_droide(Agent.default.tts_node(self, text, model_settings)):
             yield frame
+
+    # ---------- Outils internet ----------
+    @function_tool
+    async def recherche_web(self, context: RunContext, requete: str, actualites: bool = False) -> str:
+        """Cherche des informations récentes sur internet.
+
+        Args:
+            requete: Ce qu'il faut chercher, formulé comme une recherche web.
+            actualites: True pour chercher dans les actualités (événements récents, news).
+        """
+        print(f"🔎 Recherche web : {requete}")
+        try:
+            res = await asyncio.to_thread(chercher_ddg, requete, actualites)
+        except Exception as e:
+            return f"La recherche a échoué ({e})."
+        return "\n".join(res) if res else "Aucun résultat."
+
+    @function_tool
+    async def wikipedia(self, context: RunContext, sujet: str) -> str:
+        """Donne le résumé Wikipédia d'un sujet (personne, lieu, objet, notion).
+
+        Args:
+            sujet: Le titre de l'article Wikipédia à chercher.
+        """
+        print(f"📚 Wikipédia : {sujet}")
+        try:
+            rech = await get_json("https://fr.wikipedia.org/w/api.php", {
+                "action": "opensearch", "search": sujet, "limit": 1, "format": "json"})
+            if not rech[1]:
+                return "Aucun article trouvé."
+            titre = rech[1][0]
+            page = await get_json("https://fr.wikipedia.org/api/rest_v1/page/summary/" + quote(titre))
+            return f"{page.get('title')} : {page.get('extract', '')}"
+        except Exception as e:
+            return f"Wikipédia est inaccessible ({e})."
+
+    @function_tool
+    async def meteo(self, context: RunContext, ville: str) -> str:
+        """Donne la météo actuelle et les prévisions des prochains jours pour une ville.
+
+        Args:
+            ville: Le nom de la ville.
+        """
+        print(f"🌦️ Météo : {ville}")
+        try:
+            geo = await get_json("https://geocoding-api.open-meteo.com/v1/search",
+                                 {"name": ville, "count": 1, "language": "fr"})
+            if not geo.get("results"):
+                return f"Ville « {ville} » introuvable."
+            lieu = geo["results"][0]
+            m = await get_json("https://api.open-meteo.com/v1/forecast", {
+                "latitude": lieu["latitude"], "longitude": lieu["longitude"],
+                "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
+                "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                "timezone": "auto", "forecast_days": 3})
+            c, d = m["current"], m["daily"]
+            texte = (f"À {lieu['name']} : {c['temperature_2m']}°C (ressenti {c['apparent_temperature']}°C), "
+                     f"{METEO_CODES.get(c['weather_code'], 'temps variable')}, vent {c['wind_speed_10m']} km/h.")
+            for i, jour in enumerate(d["time"]):
+                texte += (f" {jour} : {METEO_CODES.get(d['weather_code'][i], 'variable')}, "
+                          f"{d['temperature_2m_min'][i]} à {d['temperature_2m_max'][i]}°C, "
+                          f"pluie {d['precipitation_probability_max'][i]}%.")
+            return texte
+        except Exception as e:
+            return f"Service météo inaccessible ({e})."
+
+    @function_tool
+    async def date_heure(self, context: RunContext) -> str:
+        """Donne la date et l'heure actuelles en France."""
+        maintenant = datetime.now(FUSEAU)
+        jours = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+        mois = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
+                "septembre", "octobre", "novembre", "décembre"]
+        return (f"Nous sommes le {jours[maintenant.weekday()]} {maintenant.day} "
+                f"{mois[maintenant.month - 1]} {maintenant.year}, il est {maintenant:%H:%M}.")
 
 
 server = AgentServer()
