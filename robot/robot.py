@@ -1,7 +1,9 @@
 """Robot vocal : interface web -> micro du Pi transcrit en texte (Vosk),
-puis lecture du texte avec une voix (Piper) sur le haut-parleur MAX98357A."""
-import asyncio, json, os, socket, subprocess, threading, wave
+puis lecture du texte avec une voix (Piper) sur le haut-parleur MAX98357A.
+Les yeux LED s'animent pendant que le robot parle (ne pas lancer yeux/yeux.py en même temps)."""
+import asyncio, json, math, os, socket, subprocess, threading, time, wave
 from aiohttp import web
+from gpiozero import PWMLED
 from vosk import Model, KaldiRecognizer, SetLogLevel
 
 try:
@@ -13,25 +15,76 @@ BASE       = os.path.dirname(os.path.abspath(__file__))
 MICRO      = "plughw:CARD=Audio,DEV=0"       # micro USB du Pi
 HP         = "plughw:CARD=MAX98357A,DEV=0"   # haut-parleur
 MODELE     = os.path.join(BASE, "model")
-VOIX       = os.path.join(BASE, "fr_FR-siwis-medium.onnx")   # ou fr_FR-tom-medium.onnx
+FICHIERS_VOIX = {
+    "homme": os.path.join(BASE, "fr_FR-tom-medium.onnx"),
+    "femme": os.path.join(BASE, "fr_FR-siwis-medium.onnx"),
+}
 PORT       = 8080
 GAIN_MICRO = 12              # amplification du micro en dB
 VITESSE    = 0.95            # <1 = plus lent et plus clair
 
+# --- Yeux (mêmes réglages que yeux/yeux.py) ---
+YEUX = [
+    {"pins": (5, 6),   "vitesse": 0.8, "sens": +1},  # œil gauche, broches 29, 31
+    {"pins": (16, 26), "vitesse": 0.8, "sens": -1},  # œil droit, broches 36, 37
+]
+YEUX_FREQ_PWM = 400
+YEUX_GAMMA    = 2.2
+
 # Chaîne commune : coupe les basses, compresse, puis volume max sans saturer
 FORT = ["highpass", "180", "contrast", "70", "gain", "-n", "-0.5"]
 
+# effet -> (voix, chaîne sox)
 EFFETS = {
-    "clair":       ["tempo", str(VITESSE)] + FORT,
-    "robot":       ["tempo", str(VITESSE), "pitch", "-150", "flanger", "0", "1", "0", "50", "1", "sine", "50"] + FORT,
-    "robot_grave": ["tempo", str(VITESSE), "pitch", "-350", "echo", "0.9", "0.7", "12", "0.25"] + FORT,
+    "droide":      ("homme", ["tempo", "1.05", "pitch", "220",
+                              "echo", "0.8", "0.7", "3", "0.35",          # résonance métallique
+                              "sinc", "250-6000"] + FORT),                 # voix "derrière un masque"
+    "robot":       ("femme", ["tempo", str(VITESSE), "pitch", "-150", "flanger", "0", "1", "0", "50", "1", "sine", "50"] + FORT),
+    "robot_grave": ("homme", ["tempo", str(VITESSE), "pitch", "-350", "echo", "0.9", "0.7", "12", "0.25"] + FORT),
+    "clair":       ("femme", ["tempo", str(VITESSE)] + FORT),
 }
 
 SetLogLevel(-1)
 print("⏳ Chargement de la reconnaissance vocale...")
 modele = Model(MODELE)
-print("⏳ Chargement de la voix...")
-voix = PiperVoice.load(VOIX)
+print("⏳ Chargement des voix...")
+voix = {nom: PiperVoice.load(f) for nom, f in FICHIERS_VOIX.items() if os.path.exists(f)}
+if not voix:
+    raise SystemExit("❌ Aucune voix trouvée : lance ./install.sh")
+print("   voix disponibles :", ", ".join(voix))
+
+
+class Yeux:
+    """Fondu tournant sur les 2 yeux, uniquement pendant que le robot parle."""
+    def __init__(self):
+        for y in YEUX:
+            y["leds"] = [PWMLED(p, frequency=YEUX_FREQ_PWM) for p in y["pins"]]
+        self.actif = threading.Event()
+        threading.Thread(target=self._boucle, daemon=True).start()
+
+    def _boucle(self):
+        while True:
+            self.actif.wait()
+            t0 = time.monotonic()
+            while self.actif.is_set():
+                t = time.monotonic() - t0
+                for y in YEUX:
+                    a = 2 * math.pi * y["vitesse"] * t * y["sens"]
+                    y["leds"][0].value = (0.5 + 0.5 * math.sin(a)) ** YEUX_GAMMA
+                    y["leds"][1].value = (0.5 + 0.5 * math.sin(a + math.pi)) ** YEUX_GAMMA
+                time.sleep(0.01)
+            for y in YEUX:
+                for led in y["leds"]:
+                    led.off()
+
+    def allumer(self):
+        self.actif.set()
+
+    def eteindre(self):
+        self.actif.clear()
+
+
+yeux = Yeux()
 
 PAGE = """<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8">
@@ -60,6 +113,7 @@ PAGE = """<!DOCTYPE html>
     <button id="ecouter">🎙️ Écouter</button>
     <button id="parler">🔊 Parler</button>
     <select id="effet">
+      <option value="droide">Droïde majordome</option>
       <option value="robot">Robot</option>
       <option value="robot_grave">Robot grave</option>
       <option value="clair">Voix claire</option>
@@ -155,18 +209,24 @@ class Ecoute:
             self.envoyer({"type": "fin", "texte": " ".join(self.textes)})
 
 
-def synthese(texte, fichier):
+def synthese(texte, fichier, v):
     with wave.open(fichier, "wb") as wf:
-        if hasattr(voix, "synthesize_wav"):      # piper-tts récent
-            voix.synthesize_wav(texte, wf)
+        if hasattr(v, "synthesize_wav"):         # piper-tts récent
+            v.synthesize_wav(texte, wf)
         else:                                    # ancienne version
-            voix.synthesize(texte, wf)
+            v.synthesize(texte, wf)
 
 
 def dire(texte, effet):
-    synthese(texte, "/tmp/tts.wav")
-    subprocess.run(["sox", "/tmp/tts.wav", "/tmp/voix.wav"] + EFFETS.get(effet, EFFETS["robot"]), check=True)
-    subprocess.run(["aplay", "-q", "-D", HP, "/tmp/voix.wav"], check=True)
+    nom_voix, chaine = EFFETS.get(effet, EFFETS["droide"])
+    v = voix.get(nom_voix) or next(iter(voix.values()))   # repli si la voix manque
+    synthese(texte, "/tmp/tts.wav", v)
+    subprocess.run(["sox", "/tmp/tts.wav", "/tmp/voix.wav"] + chaine, check=True)
+    yeux.allumer()                               # les yeux s'animent pendant la parole
+    try:
+        subprocess.run(["aplay", "-q", "-D", HP, "/tmp/voix.wav"], check=True)
+    finally:
+        yeux.eteindre()
 
 
 async def index(request):
@@ -197,7 +257,7 @@ async def ws_handler(request):
                     print("🔊", t)
                     await ws.send_json({"type": "etat", "texte": "🔊 Je parle..."})
                     try:
-                        await loop.run_in_executor(None, dire, t, d.get("effet", "robot"))
+                        await loop.run_in_executor(None, dire, t, d.get("effet", "droide"))
                         await ws.send_json({"type": "etat", "texte": "Prêt"})
                     except Exception as e:
                         await ws.send_json({"type": "etat", "texte": f"Erreur : {e}"})
