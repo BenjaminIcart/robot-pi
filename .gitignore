@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+
+# Fichiers lourds téléchargés par install.sh
+robot/model/
+robot/*.onnx
+robot/*.onnx.json
+
+# Certificat HTTPS généré localement
+talkie/*.pem
+
+# Audio de test
+*.wav
+*.mp3

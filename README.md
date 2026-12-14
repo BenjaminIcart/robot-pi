@@ -1,0 +1,91 @@
+# robot-pi
+
+Robot sur Raspberry Pi : tête rotative (NEMA 17 + TMC2209) qui se centre grâce à des aimants, yeux LED, caméra, micro, haut-parleur et voix.
+
+## Installation
+
+```bash
+git clone <url-du-depot> ~/robot-pi
+cd ~/robot-pi
+chmod +x install.sh
+./install.sh
+```
+
+Le script installe les paquets, le modèle de reconnaissance vocale (Vosk FR), les voix Piper (siwis et tom) et le certificat HTTPS du talkie. Les gros fichiers ne sont pas dans le dépôt : ils sont téléchargés par `install.sh`. S'il affiche un échec (réseau), relance-le simplement.
+
+### `/boot/firmware/config.txt`
+
+```
+#dtparam=audio=on
+dtoverlay=max98357a,no-sdmode
+enable_uart=1
+```
+
+Puis `sudo reboot`.
+
+## Scripts
+
+| Dossier | Script | Rôle |
+|---|---|---|
+| `robot/` | `robot.py` | Interface web (port 8080) : écoute le micro du Pi, transcrit en texte, puis le dit avec une voix robot |
+| `camera/` | `camera.py` | Détecte la caméra et diffuse le flux dans une page web (port 8000) |
+| `moteur/` | `centrage.py` | Trouve l'avant grâce aux aimants, se centre et s'arrête |
+| `moteur/` | `test_moteur.py` | Test minimal : un tour dans chaque sens |
+| `moteur/` | `test_driver.py` | Diagnostic du TMC2209 par UART (détection, erreurs, test des fils) |
+| `yeux/` | `yeux.py` | Effet de rotation fluide (PWM) sur les 2 yeux |
+| `talkie/` | `talkie.py` | Micro du PC/téléphone vers le haut-parleur du Pi (HTTPS, port 8443) |
+| `audio/` | `test_hp.py` | Bips + enregistrement micro + relecture |
+| `audio/` | `micro_hp.py` | Micro du Pi vers le haut-parleur en direct, avec anti-Larsen |
+
+Lancer un script : `python3 robot/robot.py` (l'adresse de la page web s'affiche dans le terminal).
+
+## Câblage
+
+| Broche | Fonction | Branché à |
+|---|---|---|
+| 1 | 3,3 V | TMC2209 VIO |
+| 2 | 5 V | MAX98357A VIN |
+| 6 | GND | TMC2209 GND (côté logique) |
+| 8 | GPIO14 (TX) | TMC2209 PDN_UART via 1 kΩ *(diagnostic, optionnel)* |
+| 9 | GND | Capteur avant |
+| 10 | GPIO15 (RX) | TMC2209 PDN_UART en direct *(diagnostic, optionnel)* |
+| 11 | GPIO17 | Capteur avant (aimant seul) |
+| 12 | GPIO18 | MAX98357A BCLK |
+| 13 | GPIO27 | TMC2209 STEP |
+| 14 | GND | Capteur arrière |
+| 15 | GPIO22 | Capteur arrière (3 aimants) |
+| 16 | GPIO23 | TMC2209 DIR |
+| 17 | 3,3 V | VCC des capteurs *(si capteurs Hall)* |
+| 18 | GPIO24 | TMC2209 EN |
+| 29 | GPIO5 | Œil gauche, LED 1 (+ 220–330 Ω) |
+| 30 | GND | GND œil gauche |
+| 31 | GPIO6 | Œil gauche, LED 2 (+ 220–330 Ω) |
+| 34 | GND | GND œil droit |
+| 35 | GPIO19 | MAX98357A LRC |
+| 36 | GPIO16 | Œil droit, LED 1 (+ 220–330 Ω) |
+| 37 | GPIO26 | Œil droit, LED 2 (+ 220–330 Ω) |
+| 39 | GND | MAX98357A GND |
+| 40 | GPIO21 | MAX98357A DIN |
+
+### Hors GPIO
+
+| Élément | Branchement |
+|---|---|
+| TMC2209 VM / GND | Alim 12–24 V (+ condo 100 µF), jamais sur le Pi |
+| TMC2209 1A / 1B | Bobine A du moteur |
+| TMC2209 2A / 2B | Bobine B du moteur |
+| TMC2209 MS1, MS2, DIAG | Non connectés (1/8 de pas, adresse UART 0) |
+| MAX98357A + / − | Haut-parleur |
+| MAX98357A GAIN | Non connecté = 9 dB, au GND = 12 dB, au GND via 100 kΩ = 15 dB |
+| Micro | Adaptateur USB AB13X |
+| Caméra | Nappe sur le connecteur CAMERA (CAM0/1 sur Pi 5, nappe 22 broches) |
+
+## Aimants
+
+Fixes sur la base, capteurs sur la partie qui tourne (à 180° l'un de l'autre) :
+
+- **Avant** : 1 aimant seul, vu par le capteur avant quand la tête est centrée.
+- **Arrière** : 3 aimants à environ −30°, 0° et +30°, celui du milieu à 180° de l'aimant avant.
+- La fente pour les câbles limite la rotation à environ ±90° autour de l'avant.
+
+Avant de lancer `centrage.py`, tourne la tête à la main à peu près vers l'avant.
