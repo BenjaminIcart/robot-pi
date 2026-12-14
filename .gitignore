@@ -6,6 +6,9 @@ robot/model/
 robot/*.onnx
 robot/*.onnx.json
 
+# Identifiants LiveKit (secrets)
+agent/.env.local
+
 # Certificat HTTPS généré localement
 talkie/*.pem
 

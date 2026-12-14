@@ -27,6 +27,7 @@ Puis `sudo reboot`.
 
 | Dossier | Script | Rôle |
 |---|---|---|
+| `agent/` | `lancer.sh` | Robot IA (LiveKit) : appuyer pour parler (page web port 8090 ou bouton GPIO25), voix droïde grave, yeux animés |
 | `robot/` | `robot.py` | Interface web (port 8080) : écoute le micro du Pi, transcrit en texte, puis le dit avec une voix robot |
 | `camera/` | `camera.py` | Détecte la caméra et diffuse le flux dans une page web (port 8000) |
 | `moteur/` | `centrage.py` | Trouve l'avant grâce aux aimants, se centre et s'arrête |
@@ -38,6 +39,15 @@ Puis `sudo reboot`.
 | `audio/` | `micro_hp.py` | Micro du Pi vers le haut-parleur en direct, avec anti-Larsen |
 
 Lancer un script : `python3 robot/robot.py` (l'adresse de la page web s'affiche dans le terminal).
+
+### Robot IA (LiveKit)
+
+1. Crée un compte gratuit sur [cloud.livekit.io](https://cloud.livekit.io), puis récupère l'URL, l'API key et l'API secret du projet (Settings → Keys).
+2. Mets-les dans `agent/.env.local` (créé par `install.sh` à partir de `.env.example`).
+3. Lance `./agent/lancer.sh` et ouvre l'adresse affichée (port 8090).
+4. Maintiens le bouton (page web ou bouton physique entre la broche 22 et GND), parle, relâche : le droïde répond.
+
+Réglages en haut des fichiers : modèles et effet de voix dans `agent/agent.py`, gain micro et bouton dans `agent/client.py`. Ne pas lancer `robot.py` ou `yeux.py` en même temps (mêmes broches et même micro).
 
 ## Câblage
 
@@ -57,6 +67,7 @@ Lancer un script : `python3 robot/robot.py` (l'adresse de la page web s'affiche 
 | 16 | GPIO23 | TMC2209 DIR |
 | 17 | 3,3 V | VCC des capteurs *(si capteurs Hall)* |
 | 18 | GPIO24 | TMC2209 EN |
+| 22 | GPIO25 | Bouton « parler » (autre patte du bouton sur un GND, ex. broche 20) *(optionnel)* |
 | 29 | GPIO5 | Œil gauche, LED 1 (+ 220–330 Ω) |
 | 30 | GND | GND œil gauche |
 | 31 | GPIO6 | Œil gauche, LED 2 (+ 220–330 Ω) |
