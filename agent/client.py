@@ -107,6 +107,88 @@ class Yeux:
         return self.actif.is_set()
 
 
+# ---------- Dernier redémarrage ----------
+FICHIER_VIE = os.path.join(BASE, "vie.json")     # signe de vie, pour diagnostiquer un arrêt brutal
+MARQUES_ARRET_PROPRE = ("Reached target System Reboot", "Reached target System Power Off",
+                        "Reached target reboot.target", "Reached target poweroff.target",
+                        "systemd-shutdown", "Shutting down.", "reboot: Restarting system", "reboot: Power down")
+
+
+def _commande(*args, timeout=5):
+    import subprocess
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout.strip()
+    except Exception:
+        return -1, ""
+
+
+def infos_redemarrage():
+    """Diagnostic du dernier redémarrage (appelé une fois au lancement)."""
+    info = {"type": "redemarrage", "boot": None, "arret": "inconnu", "detail": "",
+            "sous_tension": None, "erreurs": [], "codes": [], "vie": None}
+    try:
+        with open("/proc/stat") as f:
+            btime = next(int(l.split()[1]) for l in f if l.startswith("btime"))
+        info["boot"] = time.strftime("%d/%m à %H:%M", time.localtime(btime))
+    except Exception:
+        pass
+    # 1. journal du démarrage précédent
+    code, fin = _commande("journalctl", "-b", "-1", "-n", "60", "--no-pager", "-o", "cat")
+    if code == 0 and fin:
+        if any(m in fin for m in MARQUES_ARRET_PROPRE):
+            info["arret"] = "propre"
+            info["detail"] = "redémarrage ou extinction normale"
+        else:
+            info["arret"] = "brutal"
+            info["detail"] = "coupure de courant ou plantage"
+        _, k = _commande("journalctl", "-b", "-1", "-k", "--no-pager", "-o", "cat")
+        info["sous_tension"] = sum(1 for l in k.splitlines() if "nder-voltage" in l or "ndervoltage" in l)
+        _, e = _commande("journalctl", "-b", "-1", "-p", "3", "-n", "3", "--no-pager", "-o", "cat")
+        info["erreurs"] = [l[:140] for l in e.splitlines() if l.strip()][-3:]
+    else:
+        info["detail"] = "journal du démarrage précédent indisponible (voir README : journal persistant)"
+    # 2. signe de vie laissé par le client
+    try:
+        with open(FICHIER_VIE) as f:
+            vie = json.load(f)
+        info["vie"] = {"heure": time.strftime("%d/%m à %H:%M:%S", time.localtime(vie["t"])),
+                       "temp": vie.get("temp"), "alim": vie.get("alim"), "propre": vie.get("propre"),
+                       "avant_boot": info["boot"] is not None and vie["t"] < btime}
+        if info["arret"] == "inconnu" and info["vie"]["avant_boot"] and not vie.get("propre"):
+            info["arret"] = "brutal ?"
+            info["detail"] = "le client ne s'est pas arrêté normalement avant le redémarrage"
+    except Exception:
+        pass
+    # 3. codes bruts de reset du Pi
+    dossier = "/proc/device-tree/chosen/power"
+    if os.path.isdir(dossier):
+        for nom in sorted(os.listdir(dossier)):
+            try:
+                with open(os.path.join(dossier, nom), "rb") as f:
+                    b = f.read()
+                if 0 < len(b) <= 8:
+                    info["codes"].append(f"{nom} = 0x{int.from_bytes(b, 'big'):X}")
+            except Exception:
+                pass
+    code, rsts = _commande("vcgencmd", "get_rsts", timeout=2)
+    if code == 0 and "=" in rsts:
+        info["codes"].append(rsts)
+    code, thr = _commande("vcgencmd", "get_throttled", timeout=2)
+    if code == 0 and "=" in thr:
+        info["codes"].append(thr)
+    return info
+
+
+def ecrire_vie(propre=False, stats=None):
+    try:
+        with open(FICHIER_VIE, "w") as f:
+            json.dump({"t": time.time(), "propre": propre,
+                       "temp": (stats or {}).get("temp"), "alim": (stats or {}).get("alim")}, f)
+    except Exception:
+        pass
+
+
 # ---------- Infos système ----------
 def stats_systeme():
     s = {}
@@ -373,6 +455,15 @@ PAGE = """<!DOCTYPE html>
       <div>Alimentation : <b id="s_alim">-</b></div>
       <div class="petit">Allumé depuis <span id="s_up">-</span></div>
     </div>
+    <div class="tuile" id="t_reboot"><h3>Dernier redémarrage</h3>
+      <div>Démarré le <b id="r_boot">-</b></div>
+      <div>Arrêt précédent : <b id="r_arret">-</b></div>
+      <div class="petit" id="r_detail"></div>
+      <div id="r_tension"></div>
+      <div class="petit" id="r_vie"></div>
+      <div class="petit" id="r_err" style="line-height:1.4;margin-top:4px"></div>
+      <div class="petit" id="r_codes" style="font-family:monospace;line-height:1.4;margin-top:4px"></div>
+    </div>
     <div class="tuile"><h3>Vision</h3>
       <div>Caméra : <b id="c_fps">-</b></div>
       <div>Détecteur : <b id="c_det">-</b></div>
@@ -411,6 +502,17 @@ function connecter() {
       $("mu_liste").innerHTML = d.fichiers.map(f => `<option value="${f.replace(/"/g, "&quot;")}">`).join("");
     }
     if (d.type === "musique_msg") $("mu_msg").textContent = d.msg;
+    if (d.type === "redemarrage") {
+      $("r_boot").textContent = d.boot || "?";
+      const a = $("r_arret"); a.textContent = d.arret;
+      a.className = d.arret.startsWith("brutal") ? "brulant" : d.arret === "propre" ? "" : "chaud";
+      $("r_detail").textContent = d.detail;
+      $("r_tension").innerHTML = d.sous_tension === null ? "" : d.sous_tension > 0
+        ? `<span class="brulant">⚠️ ${d.sous_tension} alerte(s) de sous-tension avant l'arrêt</span>` : "Pas de sous-tension avant l'arrêt";
+      $("r_vie").textContent = d.vie && d.vie.avant_boot ? `Dernier signe du robot : ${d.vie.heure}, ${d.vie.temp ?? "?"} °C, alim ${d.vie.alim ?? "?"}` : "";
+      $("r_err").textContent = d.erreurs.length ? "Dernières erreurs : " + d.erreurs.join(" | ") : "";
+      $("r_codes").textContent = d.codes.join("  ");
+    }
     if (d.type === "aimants") {
       $("v_avant").classList.toggle("on", d.avant); $("v_arriere").classList.toggle("on", d.arriere);
       const deg = a => a === null || a === undefined ? "" : "(vu à " + (a > 0 ? "+" : "") + a + "°)";
@@ -492,6 +594,7 @@ class Client:
         self.derniers_aimants = {"avant": None, "arriere": None}
         self.aimants = (False, False)
         self.systeme = None
+        self.redemarrage = None
         self.yeux = Yeux()
         self.camera = Camera(sur_visages=self.sur_visages)
         try:
@@ -580,6 +683,8 @@ class Client:
                 s.update({"type": "systeme", "cam_ok": self.camera.ok, "detecteur": self.nom_detecteur()})
                 self.systeme = s
                 await self.diffuser(s)
+                if tick % 400 == 0:                    # signe de vie toutes les 20 s
+                    await asyncio.to_thread(ecrire_vie, False, s)
                 if m:
                     await self.diffuser(self.etat_moteur())
 
@@ -998,6 +1103,8 @@ class Client:
         await ws.send_json(self.etat_aimants())
         if self.systeme:
             await ws.send_json(self.systeme)
+        if self.redemarrage:
+            await ws.send_json(self.redemarrage)
         try:
             async for msg in ws:
                 if msg.type != web.WSMsgType.TEXT:
@@ -1059,6 +1166,13 @@ class Client:
         await runner.setup()
         await web.TCPSite(runner, port=PORT_WEB).start()
         print(f"🌐 Ouvre http://{ip_locale()}:{PORT_WEB}")
+
+        # diagnostic du dernier redémarrage (avant d'écrire le nouveau signe de vie)
+        self.redemarrage = await asyncio.to_thread(infos_redemarrage)
+        r = self.redemarrage
+        print(f"🔁 Démarré le {r['boot']} | arrêt précédent : {r['arret']} ({r['detail']})"
+              + (f" | ⚠️ {r['sous_tension']} sous-tension(s)" if r["sous_tension"] else ""))
+        await asyncio.to_thread(ecrire_vie, False)
 
         # haut-parleur + son de démarrage
         await self.demarrer_sortie()
@@ -1138,6 +1252,7 @@ class Client:
         await self.micro()
 
     def fermer(self):
+        ecrire_vie(True, self.systeme)                 # arrêt propre du client
         self.camera.arreter()
         if self.moteur:
             self.moteur.desactiver()

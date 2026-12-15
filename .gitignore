@@ -23,3 +23,4 @@ agent/reglages.json
 # Fichiers audio personnels
 musique/
 sons/demarrage.*
+agent/vie.json

@@ -49,6 +49,8 @@ Lancer un script : `python3 robot/robot.py` (l'adresse de la page web s'affiche 
 
 **Musique et sons** : dis « mets du jazz », « mets la radio FIP » ou « mets ma musique ». Le droïde joue tes fichiers du dossier `musique/` ou une radio internet ; la case Musique de la page fait pareil, et accepte aussi un lien YouTube ou `yt: titre`. Pour un morceau précis (« mets Get Lucky de Daft Punk »), le droïde cherche lui-même sur YouTube (via yt-dlp, à garder à jour). Le son de démarrage est `sons/demarrage.mp3` (ton fichier), sinon un son synthétique.
 
+**Dernier redémarrage** : la page indique si le Pi s'est arrêté proprement ou brutalement (coupure, plantage), les alertes de sous-tension et les dernières erreurs du démarrage précédent, et l'état du robot juste avant (température, alimentation). Nécessite le journal persistant (`install.sh` l'active).
+
 Réglages en haut des fichiers : modèles et effet de voix dans `agent/agent.py`, gain micro et bouton dans `agent/client.py`. Ne pas lancer `robot.py` ou `yeux.py` en même temps (mêmes broches et même micro).
 
 ## Câblage

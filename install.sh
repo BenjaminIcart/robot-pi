@@ -60,6 +60,16 @@ mkdir -p musique sons
 [ -f sons/demarrage.mp3 ] || [ -f sons/demarrage.wav ] || \
   echo "ℹ️ Mets ton son de démarrage dans sons/demarrage.mp3 (sinon son synthétique) et tes musiques dans musique/"
 
+echo "=== Journal système persistant (diagnostic des redémarrages) ==="
+if [ ! -d /var/log/journal ]; then
+  sudo mkdir -p /var/log/journal
+  sudo systemd-tmpfiles --create --prefix /var/log/journal
+  sudo systemctl restart systemd-journald
+  echo "journal persistant activé (effectif à partir du prochain démarrage)"
+else
+  echo "déjà actif"
+fi
+
 echo "=== Certificat HTTPS pour le talkie ==="
 if [ ! -f talkie/cert.pem ]; then
   openssl req -x509 -newkey rsa:2048 -nodes -keyout talkie/key.pem -out talkie/cert.pem \
