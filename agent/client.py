@@ -75,7 +75,11 @@ VOLUME_MAX  = 150           # % (au-delà de 100 %, la voix peut saturer)
 FICHIER_REGLAGES = os.path.join(BASE, "reglages.json")
 SONS        = os.path.join(BASE, "..", "sons")   # mets ton son de démarrage ici : sons/demarrage.mp3
 BIP_PTT     = True          # petit bip quand on appuie / relâche pour parler
-DUCKING     = 0.2           # volume de la musique pendant que le robot parle ou écoute
+DUCKING     = 0.2           # volume de la musique pendant que le robot parle
+DUCKING_ECOUTE = 0.0        # volume de la musique pendant qu'il t'écoute (0 = coupée, pour bien t'entendre)
+# Sécurité : si tu dis "arrête / coupe / stop..." pendant une musique, le client la coupe lui-même
+STOP_MUSIQUE = re.compile(r"\b(arrete|arreter|stop|stoppe|coupe|couper|eteins|eteindre|pause|silence|tais toi|chut)\b")
+MOTS_MUSIQUE = re.compile(r"\b(musique|son|radio|chanson|morceau|ca|tout|zik|youtube)\b")
 LIEN_YOUTUBE = re.compile(r"https?://(www\.|m\.|music\.)?(youtube\.com|youtu\.be)/\S+")
 
 # --- Détection et suivi des visages ---
@@ -562,7 +566,8 @@ PAGE = """<!DOCTYPE html>
 <script>
 const $ = id => document.getElementById(id);
 const ETATS = { absent:"Robot absent (agent.py lancé ?)", initializing:"Démarrage...",
-  listening:"Prêt", thinking:"🤔 Réfléchit...", speaking:"🔊 Parle...", ecoute:"🎙️ Je t'écoute..." };
+  listening:"Prêt", thinking:"🤔 Réfléchit...", speaking:"🔊 Parle...", ecoute:"🎙️ Je t'écoute...",
+  transcription:"⏳ Compris, je réfléchis..." };
 let ws, appuye = false, glisse = false, reglageVol = false, reglageMus = false;
 const envoyer = o => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
 
@@ -955,8 +960,7 @@ class Client:
                 destination_identity=a.identity, method="start_turn" if on else "end_turn", payload="")
             if BIP_PTT:                                # bip quand le micro est vraiment ouvert/fermé
                 self.effets += self.ton(880, 70, 0.2) if on else self.ton(660, 70, 0.2)
-            if on:
-                await self.diffuser({"type": "etat", "etat": "ecoute"})
+            await self.diffuser({"type": "etat", "etat": "ecoute" if on else "transcription"})
             print("🎙️ Appui" if on else "⏹️ Relâché")
         except Exception as e:
             print("⚠️ RPC :", e)
@@ -1183,7 +1187,7 @@ class Client:
                         if v is not None:
                             mix += np.frombuffer(v, np.int16)
                         if m is not None:
-                            duck = DUCKING if (self.etat == "speaking" or self.appuye) else 1.0
+                            duck = DUCKING_ECOUTE if self.appuye else DUCKING if self.etat == "speaking" else 1.0
                             mix += np.frombuffer(m, np.int16) * (self.volume_musique / 100 * duck)
                         if e is not None:
                             mix += np.frombuffer(e, np.int16)
@@ -1524,6 +1528,11 @@ class Client:
             async def lire():
                 d = json.loads(await reader.read_all())
                 print(("🧑 " if d["role"] == "user" else "🤖 ") + d["texte"])
+                if d["role"] == "user" and self.titre_musique:
+                    t = musique.normaliser(d["texte"]).replace("-", " ").replace("'", " ")
+                    if STOP_MUSIQUE.search(t) and (MOTS_MUSIQUE.search(t) or len(t.split()) <= 3):
+                        print("🛑 Sécurité : demande d'arrêt entendue, musique coupée")
+                        await self.arreter_musique()
                 await self.diffuser({"type": "chat", **d})
             asyncio.ensure_future(lire())
         room.register_text_stream_handler("robot-chat", _chat)

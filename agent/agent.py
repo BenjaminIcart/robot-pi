@@ -3,7 +3,7 @@
 Lancement :  python3 agent/agent.py start   (ou "dev" pour le rechargement auto)
 Le client (agent/client.py) envoie start_turn / end_turn quand on appuie sur le bouton.
 """
-import asyncio, json, os
+import asyncio, json, os, time
 from datetime import datetime
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -52,7 +52,10 @@ INSTRUCTIONS = (
     "Tu peux aussi mettre de la musique sur ton haut-parleur. Pour un morceau ou un artiste précis, "
     "ou si on te parle de YouTube, utilise jouer_youtube. Pour un genre, une ambiance, une radio "
     "ou les fichiers de ton propriétaire, utilise jouer_musique. Annonce en quelques mots ce que tu "
-    "lances, d'après le titre renvoyé par l'outil. Pour couper, arreter_musique. "
+    "lances, d'après le titre renvoyé par l'outil. "
+    "Dès qu'on te demande d'arrêter, couper ou mettre en pause la musique, le son ou la radio, "
+    "appelle TOUJOURS arreter_musique, même si tu ne te souviens pas d'en avoir lancé : "
+    "elle a pu être lancée depuis la page web ou avant un redémarrage. "
     "Ne change JAMAIS le volume de ta propre initiative : utilise l'outil volume uniquement "
     "quand on te demande explicitement de monter, baisser ou régler le son ou la musique."
 )
@@ -245,7 +248,8 @@ class Droide(Agent):
 
     @function_tool
     async def arreter_musique(self, context: RunContext) -> str:
-        """Arrête la musique en cours."""
+        """Arrête la musique en cours. À appeler dès qu'on demande d'arrêter ou couper la musique,
+        même si tu ne sais pas qu'une musique joue (elle a pu être lancée depuis la page web)."""
         return await appeler_client("stop_musique")
 
     @function_tool
@@ -317,7 +321,16 @@ async def entrypoint(ctx: JobContext) -> None:
     @ctx.room.local_participant.register_rpc_method("end_turn")
     async def end_turn(data: rtc.RpcInvocationData) -> str:
         session.input.set_audio_enabled(False)
-        session.commit_user_turn(transcript_timeout=10.0)
+        t0 = time.monotonic()
+        fut = session.commit_user_turn(transcript_timeout=2.5, stt_flush_duration=1.0)
+
+        def _fini(f):
+            try:
+                texte = f.result()
+            except Exception as e:
+                texte = f"(erreur : {e})"
+            print(f"⏱️ Transcription en {time.monotonic() - t0:.1f} s : {texte!r}")
+        fut.add_done_callback(_fini)
         return "ok"
 
     @ctx.room.local_participant.register_rpc_method("cancel_turn")
