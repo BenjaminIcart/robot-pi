@@ -27,7 +27,7 @@ Puis `sudo reboot`.
 
 | Dossier | Script | Rôle |
 |---|---|---|
-| `agent/` | `lancer.sh` | Robot IA (LiveKit) : page web port 8090 avec caméra, appuyer pour parler (ou bouton GPIO25), interrupteur haut-parleur, commande de la tête ; calibrage auto sur les aimants au démarrage |
+| `agent/` | `lancer.sh` | Robot IA (LiveKit) : page web port 8090 avec caméra, appuyer pour parler (ou bouton GPIO25), interrupteur haut-parleur, commande de la tête ; calibrage auto sur les aimants au démarrage, détection et suivi des visages |
 | `robot/` | `robot.py` | Interface web (port 8080) : écoute le micro du Pi, transcrit en texte, puis le dit avec une voix robot |
 | `camera/` | `camera.py` | Détecte la caméra et diffuse le flux dans une page web (port 8000) |
 | `moteur/` | `centrage.py` | Trouve l'avant grâce aux aimants, se centre et s'arrête (utilise `moteur.py`) |

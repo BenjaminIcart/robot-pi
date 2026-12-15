@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 echo "=== Paquets système ==="
 sudo apt update
 sudo apt install -y python3-gpiozero python3-lgpio python3-serial python3-picamera2 \
-  python3-aiohttp sox libsox-fmt-alsa libsox-fmt-mp3 mpg123 unzip wget openssl
+  python3-aiohttp python3-opencv opencv-data sox libsox-fmt-alsa libsox-fmt-mp3 mpg123 unzip wget openssl
 
 echo "=== Paquets Python ==="
 pip install vosk piper-tts "livekit-agents~=1.9" livekit-api python-dotenv ddgs --break-system-packages
@@ -39,6 +39,20 @@ for v in siwis tom; do
     echo "⚠️ robot/fr_FR-$v-medium.onnx incomplet ($taille octets) : supprime-le et relance install.sh"
   fi
 done
+
+echo "=== Modèle de détection de visages (YuNet) ==="
+mkdir -p modeles
+f=modeles/face_detection_yunet_2023mar.onnx
+if [ ! -s "$f" ]; then
+  wget -c --tries=5 -O "$f" https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx \
+    || echo "⚠️ échec : $f (relance install.sh)"
+else
+  echo "déjà présent"
+fi
+if [ "$(stat -c %s "$f" 2>/dev/null || echo 0)" -lt 100000 ]; then
+  rm -f "$f"
+  echo "⚠️ modèle de visages incomplet, supprimé : relance install.sh (sinon détection Haar, moins précise)"
+fi
 
 echo "=== Certificat HTTPS pour le talkie ==="
 if [ ! -f talkie/cert.pem ]; then

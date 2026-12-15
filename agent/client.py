@@ -34,7 +34,20 @@ RATE        = 48000
 FRAME       = RATE // 100   # 10 ms
 CAM_RES     = (640, 480)
 CAM_FPS     = 15
+CAM_FLIP_H  = 1             # miroir horizontal (0/1)
+CAM_FLIP_V  = 1             # retournement vertical (0/1) ; les deux à 1 = rotation 180°
 PAS_BOUTON  = 15            # degrés par appui sur ◀ / ▶
+
+# --- Détection et suivi des visages ---
+DETECT_RES      = (320, 240)  # image basse résolution utilisée pour la détection
+DETECT_HZ       = 8           # détections par seconde
+CAM_FOV_H       = 62          # champ de vision horizontal de la caméra (°) : v2 ≈ 62, v3 ≈ 66
+SUIVI_DEMARRAGE = True        # suivi actif au lancement
+SUIVI_SENS      = 1           # -1 si la tête part du mauvais côté
+SUIVI_GAIN      = 0.7         # fraction de l'écart corrigée à chaque fois (<1 = plus doux)
+ZONE_MORTE      = 4           # écart (°) en dessous duquel on ne bouge pas
+RETOUR_CENTRE_S = 8           # retour au centre après N s sans visage (0 = jamais)
+MODELE_YUNET    = os.path.join(BASE, "..", "modeles", "face_detection_yunet_2023mar.onnx")
 
 YEUX = [
     {"pins": (5, 6),   "vitesse": 0.8, "sens": +1},  # broches 29, 31
@@ -69,11 +82,59 @@ class Yeux:
         (self.actif.set if on else self.actif.clear)()
 
 
+# ---------- Détection de visages ----------
+class Detecteur:
+    def __init__(self, taille):
+        self.ok, self.yunet, self.haar = False, None, None
+        self.w, self.h = taille
+        try:
+            import cv2
+        except ImportError:
+            print("⚠️ OpenCV absent (sudo apt install python3-opencv) : pas de détection de visages")
+            return
+        self.cv2 = cv2
+        if os.path.exists(MODELE_YUNET) and hasattr(cv2, "FaceDetectorYN"):
+            try:
+                self.yunet = cv2.FaceDetectorYN.create(MODELE_YUNET, "", (self.w, self.h), 0.7, 0.3, 5000)
+                self.ok = True
+                print("🙂 Détection de visages : YuNet")
+                return
+            except Exception as e:
+                print("⚠️ Modèle YuNet illisible (relance install.sh) :", str(e).splitlines()[-1])
+        dossiers = [getattr(getattr(cv2, "data", None), "haarcascades", ""),
+                    "/usr/share/opencv4/haarcascades/", "/usr/share/opencv/haarcascades/"]
+        for d in dossiers:
+            f = os.path.join(d, "haarcascade_frontalface_default.xml") if d else ""
+            if f and os.path.exists(f):
+                self.haar = cv2.CascadeClassifier(f)
+                self.ok = True
+                print("🙂 Détection de visages : Haar (modèle YuNet absent, moins précis)")
+                return
+        print("⚠️ Aucun modèle de visage trouvé (relance install.sh)")
+
+    def detecter(self, bgr):
+        """Retourne les visages en coordonnées 0-1 : [[x, y, largeur, hauteur], ...]"""
+        if not self.ok:
+            return []
+        cv2 = self.cv2
+        if self.yunet is not None:
+            _, faces = self.yunet.detect(bgr)
+            res = [] if faces is None else [f[:4] for f in faces]
+        else:
+            gris = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            res = self.haar.detectMultiScale(gris, 1.1, 5, minSize=(30, 30))
+        return [[round(float(x) / self.w, 3), round(float(y) / self.h, 3),
+                 round(float(w) / self.w, 3), round(float(h) / self.h, 3)] for x, y, w, h in res]
+
+
 # ---------- Caméra ----------
 class Camera(io.BufferedIOBase):
-    def __init__(self):
+    def __init__(self, sur_visages=None):
         self.frame, self.n, self.ok, self.cam = None, 0, False, None
+        self.sur_visages = sur_visages
+        self.detecteur = None
         try:
+            from libcamera import Transform
             from picamera2 import Picamera2
             from picamera2.encoders import JpegEncoder
             from picamera2.outputs import FileOutput
@@ -82,12 +143,34 @@ class Camera(io.BufferedIOBase):
                 return
             self.cam = Picamera2()
             self.cam.configure(self.cam.create_video_configuration(
-                main={"size": CAM_RES}, controls={"FrameRate": CAM_FPS}))
+                main={"size": CAM_RES},
+                lores={"size": DETECT_RES, "format": "YUV420"},
+                controls={"FrameRate": CAM_FPS},
+                transform=Transform(hflip=CAM_FLIP_H, vflip=CAM_FLIP_V)))
             self.cam.start_recording(JpegEncoder(), FileOutput(self))
             self.ok = True
             print("📷 Caméra démarrée")
         except Exception as e:
             print("⚠️ Caméra indisponible :", e)
+            return
+        self.detecteur = Detecteur(DETECT_RES)
+        if self.detecteur.ok:
+            threading.Thread(target=self._boucle_detection, daemon=True).start()
+
+    def _boucle_detection(self):
+        cv2 = self.detecteur.cv2
+        w, h = DETECT_RES
+        while self.ok:
+            try:
+                yuv = self.cam.capture_array("lores")
+                bgr = cv2.cvtColor(yuv, cv2.COLOR_YUV420p2BGR)[:h, :w]
+                boites = self.detecteur.detecter(bgr)
+                if self.sur_visages:
+                    self.sur_visages(boites)
+            except Exception as e:
+                print("⚠️ Détection :", e)
+                time.sleep(1)
+            time.sleep(1 / DETECT_HZ)
 
     def write(self, buf):
         self.frame = bytes(buf)
@@ -95,6 +178,7 @@ class Camera(io.BufferedIOBase):
         return len(buf)
 
     def arreter(self):
+        self.ok = False
         if self.cam:
             try:
                 self.cam.stop_recording()
@@ -116,8 +200,12 @@ PAGE = """<!DOCTYPE html>
   .grille { display:flex; flex-wrap:wrap; gap:16px; justify-content:center; width:100%; max-width:1100px; }
   .carte { background:#222; border:1px solid #333; border-radius:12px; padding:14px; }
   .cam { flex:1 1 480px; max-width:660px; }
-  .cam img, .cam .vide { width:100%; aspect-ratio:4/3; border-radius:8px; background:#000; display:block; object-fit:cover; }
-  .cam .vide { display:none; align-items:center; justify-content:center; color:#777; }
+  .video { position:relative; width:100%; aspect-ratio:4/3; border-radius:8px; overflow:hidden; background:#000; }
+  .video img { width:100%; height:100%; display:block; object-fit:cover; }
+  .cam .vide { display:none; width:100%; height:100%; align-items:center; justify-content:center; color:#777; }
+  .boite { position:absolute; border:2px solid #2ecc71; border-radius:4px; transition:all .1s linear; pointer-events:none; }
+  .boite.cible { border-color:#f1c40f; border-width:3px; }
+  .cam .ligne { margin-top:10px; }
   .cmd { flex:0 1 330px; display:flex; flex-direction:column; align-items:center; gap:16px; }
   #parler { width:170px; height:170px; border-radius:50%; border:4px solid #444; background:#2a2a2a;
             color:#eee; font-size:16px; cursor:pointer; user-select:none; touch-action:none; }
@@ -145,8 +233,12 @@ PAGE = """<!DOCTYPE html>
   <div id="etat">Connexion...</div>
   <div class="grille">
     <div class="carte cam">
-      <img id="video" src="/stream.mjpg" alt="Caméra" onerror="this.style.display='none';document.getElementById('vide').style.display='flex'">
-      <div class="vide" id="vide">Caméra indisponible</div>
+      <div class="video">
+        <img id="video" src="/stream.mjpg" alt="Caméra" onerror="this.style.display='none';document.getElementById('vide').style.display='flex'">
+        <div class="vide" id="vide">Caméra indisponible</div>
+        <div id="boites"></div>
+      </div>
+      <div class="ligne">Suivi des visages <div class="inter" id="suivi"></div> <span id="nbv"></span></div>
     </div>
     <div class="carte cmd">
       <button id="parler" disabled>Maintenir<br>pour parler</button>
@@ -179,6 +271,14 @@ function connecter() {
     const d = JSON.parse(e.data);
     if (d.type === "etat") { $("etat").textContent = ETATS[d.etat] || d.etat; $("parler").disabled = d.etat === "absent"; }
     if (d.type === "hp") $("hp").classList.toggle("on", d.on);
+    if (d.type === "suivi") $("suivi").classList.toggle("on", d.on);
+    if (d.type === "visages") {
+      let grand = -1, aire = 0;
+      d.boites.forEach((b, i) => { if (b[2] * b[3] > aire) { aire = b[2] * b[3]; grand = i; } });
+      $("boites").innerHTML = d.boites.map((b, i) =>
+        `<div class="boite${i === grand ? " cible" : ""}" style="left:${b[0]*100}%;top:${b[1]*100}%;width:${b[2]*100}%;height:${b[3]*100}%"></div>`).join("");
+      $("nbv").textContent = d.boites.length ? d.boites.length + " visage" + (d.boites.length > 1 ? "s" : "") : "";
+    }
     if (d.type === "moteur") {
       $("angle").textContent = d.calibre ? (d.angle > 0 ? "+" : "") + Math.round(d.angle) + "°" : "non calibré";
       if (!glisse && d.calibre) $("curseur").value = Math.round(d.angle);
@@ -203,6 +303,7 @@ b.addEventListener("pointerdown", () => presser(true));
 ["pointerup", "pointerleave", "pointercancel"].forEach(ev => b.addEventListener(ev, () => presser(false)));
 
 $("hp").onclick = () => envoyer({ type:"hp", on: !$("hp").classList.contains("on") });
+$("suivi").onclick = () => envoyer({ type:"suivi", on: !$("suivi").classList.contains("on") });
 document.querySelectorAll(".m").forEach(bt => bt.onclick = () => envoyer({ type:"moteur", action: bt.dataset.a }));
 $("curseur").oninput = () => { glisse = true; $("angle").textContent = $("curseur").value + "°"; };
 $("curseur").onchange = () => { glisse = false; envoyer({ type:"moteur", action:"angle", valeur: +$("curseur").value }); };
@@ -213,8 +314,13 @@ $("calib").onclick = () => envoyer({ type:"moteur", action:"calibrer" });
 class Client:
     def __init__(self):
         self.room = None            # créée dans lancer(), une fois la boucle asyncio démarrée
+        self.loop = None
+        self.suivi = SUIVI_DEMARRAGE
+        self.vu_le = 0.0
+        self.retour_fait = True
+        self.nb_visages = -1
         self.yeux = Yeux()
-        self.camera = Camera()
+        self.camera = Camera(sur_visages=self.sur_visages)
         try:
             self.moteur = Moteur(log=print)
         except Exception as e:
@@ -224,7 +330,6 @@ class Client:
         self.etat = "absent"
         self.appuye = False
         self.hp_actif = True
-        self.loop = None
         self.dernier_appel = 0.0
         self.moteur_msg = ""
 
@@ -285,6 +390,35 @@ class Client:
         await self.diffuser_moteur(f"→ {cible:+.0f}°", occupe=True)
         await asyncio.to_thread(m.aller_angle, cible)
         await self.diffuser_moteur("")
+
+    # --- visages : affichage + suivi avec le moteur ---
+    def sur_visages(self, boites):
+        """Appelé depuis le thread de détection."""
+        if self.loop:
+            self.loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self.traiter_visages(boites)))
+
+    async def traiter_visages(self, boites):
+        if boites or self.nb_visages != 0:          # n'envoie pas en boucle quand il n'y a personne
+            await self.diffuser({"type": "visages", "boites": boites})
+        self.nb_visages = len(boites)
+        m = self.moteur
+        if not (self.suivi and m and m.calibre) or m.occupe():
+            return
+        if boites:
+            self.vu_le, self.retour_fait = time.monotonic(), False
+            x, y, w, h = max(boites, key=lambda b: b[2] * b[3])     # le plus grand visage
+            ecart = ((x + w / 2) - 0.5) * CAM_FOV_H * SUIVI_SENS
+            if abs(ecart) > ZONE_MORTE:
+                cible = max(-LIMITE_DEG, min(LIMITE_DEG, m.angle() + ecart * SUIVI_GAIN))
+                if abs(cible - m.angle()) >= 1:
+                    asyncio.ensure_future(self.bouger(cible))
+        elif RETOUR_CENTRE_S and not self.retour_fait and time.monotonic() - self.vu_le > RETOUR_CENTRE_S:
+            self.retour_fait = True
+            asyncio.ensure_future(self.bouger(0))
+
+    async def bouger(self, cible):
+        await asyncio.to_thread(self.moteur.aller_angle, cible)
+        await self.diffuser_moteur()
 
     # --- faire venir l'agent dans la salle ---
     def agent(self):
@@ -396,6 +530,7 @@ class Client:
         self.sockets.add(ws)
         await ws.send_json({"type": "etat", "etat": self.etat})
         await ws.send_json({"type": "hp", "on": self.hp_actif})
+        await ws.send_json({"type": "suivi", "on": self.suivi})
         await ws.send_json(self.etat_moteur())
         try:
             async for msg in ws:
@@ -411,6 +546,10 @@ class Client:
                     self.hp_actif = bool(d.get("on"))
                     print("🔊 Haut-parleur", "activé" if self.hp_actif else "coupé")
                     await self.diffuser({"type": "hp", "on": self.hp_actif})
+                elif d.get("type") == "suivi":
+                    self.suivi = bool(d.get("on"))
+                    print("🙂 Suivi des visages", "activé" if self.suivi else "désactivé")
+                    await self.diffuser({"type": "suivi", "on": self.suivi})
                 elif d.get("type") == "moteur":
                     asyncio.ensure_future(self.commande_moteur(d.get("action"), d.get("valeur")))
         finally:

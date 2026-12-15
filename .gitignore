@@ -5,6 +5,7 @@ __pycache__/
 robot/model/
 robot/*.onnx
 robot/*.onnx.json
+modeles/
 
 # Identifiants LiveKit (secrets)
 agent/.env.local
