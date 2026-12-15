@@ -12,6 +12,8 @@ Lancement :  ./agent/lancer.sh
 """
 import asyncio, io, json, math, os, socket, sys, threading, time
 
+import numpy as np
+
 from aiohttp import web
 from dotenv import load_dotenv
 from gpiozero import Button, PWMLED
@@ -37,6 +39,8 @@ CAM_FPS     = 15
 CAM_FLIP_H  = 1             # miroir horizontal (0/1)
 CAM_FLIP_V  = 1             # retournement vertical (0/1) ; les deux à 1 = rotation 180°
 PAS_BOUTON  = 15            # degrés par appui sur ◀ / ▶
+VOLUME_MAX  = 150           # % (au-delà de 100 %, la voix peut saturer)
+FICHIER_REGLAGES = os.path.join(BASE, "reglages.json")
 
 # --- Détection et suivi des visages ---
 DETECT_RES      = (320, 240)  # image basse résolution utilisée pour la détection
@@ -312,6 +316,7 @@ PAGE = """<!DOCTYPE html>
     <div class="carte cmd">
       <button id="parler" disabled>Maintenir<br>pour parler</button>
       <div class="ligne">Haut-parleur <div class="inter on" id="hp"></div></div>
+      <div class="ligne">🔈 <input type="range" id="volume" min="0" max="__VOLMAX__" step="5" value="100" style="flex:1"> <span id="vval" style="min-width:42px">100 %</span></div>
       <div class="moteur">
         <h2>Tête</h2>
         <div id="angle">--°</div>
@@ -357,7 +362,7 @@ PAGE = """<!DOCTYPE html>
 const $ = id => document.getElementById(id);
 const ETATS = { absent:"Robot absent (agent.py lancé ?)", initializing:"Démarrage...",
   listening:"Prêt", thinking:"🤔 Réfléchit...", speaking:"🔊 Parle...", ecoute:"🎙️ Je t'écoute..." };
-let ws, appuye = false, glisse = false;
+let ws, appuye = false, glisse = false, reglageVol = false;
 const envoyer = o => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
 
 function connecter() {
@@ -367,6 +372,7 @@ function connecter() {
     if (d.type === "etat") { $("etat").textContent = ETATS[d.etat] || d.etat; $("parler").disabled = d.etat === "absent"; }
     if (d.type === "hp") $("hp").classList.toggle("on", d.on);
     if (d.type === "suivi") $("suivi").classList.toggle("on", d.on);
+    if (d.type === "volume" && !reglageVol) { $("volume").value = d.valeur; $("vval").textContent = d.valeur + " %"; }
     if (d.type === "visages") {
       let grand = -1, aire = 0;
       d.boites.forEach((b, i) => { if (b[2] * b[3] > aire) { aire = b[2] * b[3]; grand = i; } });
@@ -420,6 +426,9 @@ b.addEventListener("pointerdown", () => presser(true));
 ["pointerup", "pointerleave", "pointercancel"].forEach(ev => b.addEventListener(ev, () => presser(false)));
 
 $("hp").onclick = () => envoyer({ type:"hp", on: !$("hp").classList.contains("on") });
+$("volume").oninput = () => { reglageVol = true; $("vval").textContent = $("volume").value + " %";
+  envoyer({ type:"volume", valeur: +$("volume").value }); };
+$("volume").onchange = () => { reglageVol = false; };
 $("suivi").onclick = () => envoyer({ type:"suivi", on: !$("suivi").classList.contains("on") });
 $("testyeux").onclick = () => envoyer({ type:"yeux", test: !$("testyeux").dataset.test });
 document.querySelectorAll(".m").forEach(bt => bt.onclick = () => envoyer({ type:"moteur", action: bt.dataset.a }));
@@ -427,6 +436,7 @@ $("curseur").oninput = () => { glisse = true; $("angle").textContent = $("curseu
 $("curseur").onchange = () => { glisse = false; envoyer({ type:"moteur", action:"angle", valeur: +$("curseur").value }); };
 $("calib").onclick = () => envoyer({ type:"moteur", action:"calibrer" });
 </script></body></html>"""
+PAGE = PAGE.replace("__VOLMAX__", str(VOLUME_MAX))
 
 
 class Client:
@@ -451,8 +461,25 @@ class Client:
         self.etat = "absent"
         self.appuye = False
         self.hp_actif = True
+        self.volume = self.charger_reglages().get("volume", 100)
         self.dernier_appel = 0.0
         self.moteur_msg = ""
+
+    # --- réglages enregistrés ---
+    @staticmethod
+    def charger_reglages():
+        try:
+            with open(FICHIER_REGLAGES) as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def enregistrer_reglages(self):
+        try:
+            with open(FICHIER_REGLAGES, "w") as f:
+                json.dump({"volume": self.volume}, f)
+        except Exception as e:
+            print("⚠️ Réglages non enregistrés :", e)
 
     # --- diffusion vers la page web ---
     async def diffuser(self, msg):
@@ -656,7 +683,12 @@ class Client:
         try:
             async for ev in rtc.AudioStream(piste, sample_rate=RATE, num_channels=1):
                 data = bytes(ev.frame.data)
-                proc.stdin.write(data if self.hp_actif else bytes(len(data)))   # silence si coupé
+                if not self.hp_actif or self.volume == 0:
+                    data = bytes(len(data))                                     # silence
+                elif self.volume != 100:
+                    ech = np.frombuffer(data, np.int16).astype(np.float32) * (self.volume / 100)
+                    data = np.clip(ech, -32768, 32767).astype(np.int16).tobytes()
+                proc.stdin.write(data)
                 await proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -691,6 +723,7 @@ class Client:
         self.sockets.add(ws)
         await ws.send_json({"type": "etat", "etat": self.etat})
         await ws.send_json({"type": "hp", "on": self.hp_actif})
+        await ws.send_json({"type": "volume", "valeur": self.volume})
         await ws.send_json({"type": "suivi", "on": self.suivi})
         await ws.send_json(self.etat_moteur())
         await ws.send_json(self.etat_yeux())
@@ -711,6 +744,13 @@ class Client:
                     self.hp_actif = bool(d.get("on"))
                     print("🔊 Haut-parleur", "activé" if self.hp_actif else "coupé")
                     await self.diffuser({"type": "hp", "on": self.hp_actif})
+                elif d.get("type") == "volume":
+                    try:
+                        self.volume = max(0, min(VOLUME_MAX, int(d.get("valeur"))))
+                    except (TypeError, ValueError):
+                        continue
+                    self.enregistrer_reglages()
+                    await self.diffuser({"type": "volume", "valeur": self.volume})
                 elif d.get("type") == "yeux":
                     self.yeux.tester(bool(d.get("test")))
                     await self.diffuser(self.etat_yeux())

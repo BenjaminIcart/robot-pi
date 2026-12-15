@@ -16,3 +16,6 @@ talkie/*.pem
 # Audio de test
 *.wav
 *.mp3
+
+# Réglages locaux (volume...)
+agent/reglages.json
