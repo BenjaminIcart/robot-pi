@@ -31,7 +31,10 @@ HP          = "plughw:CARD=MAX98357A,DEV=0"
 SALLE       = "robot-pi"
 AGENT_NOM   = "droide"      # doit correspondre à agent_name dans agent.py
 PORT_WEB    = 8090
-GAIN_MICRO  = 12            # dB
+GAIN_MICRO  = 6             # dB après compression (monte si l'indicateur micro reste bas)
+COMPRESSION = True          # remonte la voix faible sans remonter le bruit de fond
+GAIN_MATERIEL = "100%"      # gain du micro dans ALSA, réglé au démarrage (None = ne pas toucher)
+FIN_DELAI   = 0.4           # s d'enregistrement en plus après avoir relâché (fin de phrase)
 BOUTON_GPIO = 25            # broche 22 ; None pour désactiver
 RATE        = 48000
 FRAME       = RATE // 100   # 10 ms
@@ -279,6 +282,8 @@ PAGE = """<!DOCTYPE html>
   .inter.on { background:#27ae60; }
   .inter::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; transition:left .2s; }
   .inter.on::after { left:23px; }
+  .vu { flex:1; height:10px; background:#333; border-radius:5px; overflow:hidden; }
+  #vumic { height:100%; width:0; background:#2ecc71; transition:width .1s; }
   .moteur { width:100%; border-top:1px solid #333; padding-top:14px; display:flex; flex-direction:column; gap:10px; align-items:center; }
   .moteur h2 { font-size:15px; font-weight:500; margin:0; }
   #angle { font-size:22px; }
@@ -320,6 +325,7 @@ PAGE = """<!DOCTYPE html>
     </div>
     <div class="carte cmd">
       <button id="parler" disabled>Maintenir<br>pour parler</button>
+      <div class="ligne">🎙️ <div class="vu"><div id="vumic"></div></div></div>
       <div class="ligne">Haut-parleur <div class="inter on" id="hp"></div></div>
       <div class="ligne">🔈 <input type="range" id="volume" min="0" max="__VOLMAX__" step="5" value="100" style="flex:1"> <span id="vval" style="min-width:42px">100 %</span></div>
       <div class="moteur">
@@ -388,6 +394,8 @@ function connecter() {
     if (d.type === "etat") { $("etat").textContent = ETATS[d.etat] || d.etat; $("parler").disabled = d.etat === "absent"; }
     if (d.type === "hp") $("hp").classList.toggle("on", d.on);
     if (d.type === "suivi") $("suivi").classList.toggle("on", d.on);
+    if (d.type === "micro") { $("vumic").style.width = d.niveau + "%";
+      $("vumic").style.background = d.niveau > 92 ? "#e74c3c" : d.niveau > 35 ? "#2ecc71" : "#7f8c8d"; }
     if (d.type === "volume" && !reglageVol) { $("volume").value = d.valeur; $("vval").textContent = d.valeur + " %"; }
     if (d.type === "visages") {
       let grand = -1, aire = 0;
@@ -494,6 +502,7 @@ class Client:
         self.sockets = set()
         self.etat = "absent"
         self.appuye = False
+        self.fin_en_attente = False
         self.hp_actif = True
         reglages = self.charger_reglages()
         self.volume = reglages.get("volume", 100)
@@ -682,15 +691,24 @@ class Client:
         if on == self.appuye:
             return
         self.appuye = on
-        if BIP_PTT:
-            self.effets += self.ton(880, 70, 0.2) if on else self.ton(660, 70, 0.2)
+        if on and self.fin_en_attente:                 # rappuyé pendant le délai de fin : même tour
+            self.fin_en_attente = False
+            return
         a = self.agent()
         if not a:
             print("⚠️ Pas encore d'agent dans la salle (il arrive, ou agent.py n'est pas lancé)")
             return
         try:
+            if not on:
+                self.fin_en_attente = True
+                await asyncio.sleep(FIN_DELAI)         # laisse finir le dernier mot
+                if not self.fin_en_attente:            # rappuyé entre-temps : on continue
+                    return
+                self.fin_en_attente = False
             await self.room.local_participant.perform_rpc(
                 destination_identity=a.identity, method="start_turn" if on else "end_turn", payload="")
+            if BIP_PTT:                                # bip quand le micro est vraiment ouvert/fermé
+                self.effets += self.ton(880, 70, 0.2) if on else self.ton(660, 70, 0.2)
             if on:
                 await self.diffuser({"type": "etat", "etat": "ecoute"})
             print("🎙️ Appui" if on else "⏹️ Relâché")
@@ -698,20 +716,44 @@ class Client:
             print("⚠️ RPC :", e)
 
     # --- micro du Pi -> salle ---
+    async def regler_gain_materiel(self):
+        if not GAIN_MATERIEL:
+            return
+        carte = MICRO.split("CARD=")[1].split(",")[0] if "CARD=" in MICRO else "Audio"
+        for controle in ("Mic", "Capture", "Mic Capture"):
+            p = await asyncio.create_subprocess_exec(
+                "amixer", "-q", "-c", carte, "sset", controle, GAIN_MATERIEL, "cap",
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            if await p.wait() == 0:
+                print(f"🎚️ Gain micro « {controle} » réglé à {GAIN_MATERIEL}")
+                return
+
     async def micro(self):
+        await self.regler_gain_materiel()
         source = rtc.AudioSource(RATE, 1)
         piste = rtc.LocalAudioTrack.create_audio_track("micro", source)
         await self.room.local_participant.publish_track(
             piste, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE))
         proc = await asyncio.create_subprocess_exec(
             "sox", "-q", "-t", "alsa", MICRO, "-t", "raw", "-r", str(RATE), "-c", "1",
-            "-b", "16", "-e", "signed-integer", "-", "highpass", "100", "gain", "-l", str(GAIN_MICRO),
+            "-b", "16", "-e", "signed-integer", "-", "highpass", "100",
+            *(["compand", "0.01,0.25", "-90,-90,-60,-60,-40,-22,-10,-8,0,-4", "0", "-90", "0.05"] if COMPRESSION else []),
+            "gain", "-l", str(GAIN_MICRO),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         print("🎙️ Micro publié")
+        somme, compte = 0.0, 0
         try:
             while True:
                 data = await proc.stdout.readexactly(FRAME * 2)
                 await source.capture_frame(rtc.AudioFrame(data, RATE, 1, FRAME))
+                if self.sockets:                       # indicateur de niveau (10 fois/s)
+                    x = np.frombuffer(data, np.int16).astype(np.float32)
+                    somme += float((x * x).mean())
+                    compte += 1
+                    if compte == 10:
+                        db = 10 * math.log10(somme / compte / 32768 ** 2 + 1e-10)
+                        somme, compte = 0.0, 0
+                        await self.diffuser({"type": "micro", "niveau": max(0, min(100, round((db + 60) / 60 * 100)))})
         finally:
             proc.kill()
 

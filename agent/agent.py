@@ -13,8 +13,12 @@ from dotenv import load_dotenv
 from livekit import rtc
 from livekit.agents import (
     Agent, AgentServer, AgentSession, JobContext, ModelSettings, RunContext,
-    TurnHandlingOptions, cli, function_tool, get_job_context, inference,
+    TurnHandlingOptions, cli, function_tool, get_job_context, inference, room_io,
 )
+try:
+    from livekit.plugins import noise_cancellation      # Krisp (LiveKit Cloud)
+except ImportError:
+    noise_cancellation = None
 from livekit.agents.utils.audio import AudioByteStream
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -279,7 +283,9 @@ async def entrypoint(ctx: JobContext) -> None:
             asyncio.create_task(ctx.room.local_participant.send_text(
                 json.dumps({"role": role, "texte": texte}), topic="robot-chat"))
 
-    await session.start(agent=Droide(), room=ctx.room)
+    options = room_io.RoomOptions(audio_input=room_io.AudioInputOptions(
+        noise_cancellation=noise_cancellation.BVC())) if noise_cancellation else room_io.RoomOptions()
+    await session.start(agent=Droide(), room=ctx.room, room_options=options)
     session.input.set_audio_enabled(False)      # n'écoute que quand on appuie
     if SALUTATION:
         session.generate_reply(instructions="Annonce en une courte phrase que tes circuits viennent "
