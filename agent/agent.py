@@ -57,15 +57,26 @@ INSTRUCTIONS = (
     "Dès qu'on te demande d'arrêter, couper ou mettre en pause la musique, le son ou la radio, "
     "appelle TOUJOURS arreter_musique, même si tu ne te souviens pas d'en avoir lancé : "
     "elle a pu être lancée depuis la page web ou avant un redémarrage. "
-    "Quand ta réponse se termine par une vraie question qui attend une réponse de ton "
-    "propriétaire, appelle l'outil attendre_reponse : il pourra te répondre sans redire ton nom. "
-    "Ne l'appelle pas pour une question de politesse comme « autre chose ? » ni quand tu n'attends rien. "
+    "Ne pose PAS de question en fin de réponse par politesse ou pour relancer la conversation "
+    "(« autre chose ? », « ça vous plaît ? », « voulez-vous que... ? ») : réponds, puis tais-toi. "
+    "Après une action réussie (musique lancée, volume réglé, musique arrêtée...), confirme en "
+    "quelques mots et ne demande rien. Ne pose une question que s'il te MANQUE une information "
+    "indispensable pour faire ce qu'on te demande (demande ambiguë, choix impossible à deviner) ; "
+    "dans ce cas seulement, appelle l'outil attendre_reponse pour qu'on puisse te répondre sans "
+    "redire ton nom. Si tu peux deviner raisonnablement, fais-le au lieu de demander. "
     "Ne change JAMAIS le volume de ta propre initiative : utilise l'outil volume uniquement "
     "quand on te demande explicitement de monter, baisser ou régler le son ou la musique."
 )
 
 SALUTATION = True       # le droïde annonce son réveil quand il rejoint la salle
 CLIENT_ID  = "robot-pi"  # identité du client du Pi dans la salle
+
+
+def CONFIRMER(resultat):
+    """Ajoute au résultat d'une action la consigne de confirmer sans relancer."""
+    if resultat.startswith(("Lecture lancée", "Lecture YouTube lancée", "Musique arrêtée", "Volume général")):
+        return resultat + " Confirme en quelques mots, sans poser de question et sans appeler attendre_reponse."
+    return resultat                  # échec : il peut expliquer ou proposer autre chose
 
 
 async def appeler_client(methode, payload=""):
@@ -238,7 +249,7 @@ class Droide(Agent):
                 "aléatoire" pour un fichier local au hasard.
         """
         print(f"🎵 Musique : {recherche}")
-        return await appeler_client("jouer", recherche)
+        return CONFIRMER(await appeler_client("jouer", recherche))
 
     @function_tool
     async def jouer_youtube(self, context: RunContext, recherche: str) -> str:
@@ -248,13 +259,13 @@ class Droide(Agent):
             recherche: Titre et artiste, comme dans une recherche YouTube (ex. "Get Lucky Daft Punk").
         """
         print(f"▶️ YouTube : {recherche}")
-        return await appeler_client("jouer_youtube", recherche)
+        return CONFIRMER(await appeler_client("jouer_youtube", recherche))
 
     @function_tool
     async def arreter_musique(self, context: RunContext) -> str:
         """Arrête la musique en cours. À appeler dès qu'on demande d'arrêter ou couper la musique,
         même si tu ne sais pas qu'une musique joue (elle a pu être lancée depuis la page web)."""
-        return await appeler_client("stop_musique")
+        return CONFIRMER(await appeler_client("stop_musique"))
 
     @function_tool
     async def volume(self, context: RunContext, cible: str, action: str, valeur: int | None = None) -> str:
@@ -268,7 +279,7 @@ class Droide(Agent):
                 Pour "monter"/"baisser", l'écart en points (15 si non précisé).
         """
         print(f"🔈 Volume : {cible} {action} {valeur}")
-        return await appeler_client("volume", json.dumps({"cible": cible, "action": action, "valeur": valeur}))
+        return CONFIRMER(await appeler_client("volume", json.dumps({"cible": cible, "action": action, "valeur": valeur})))
 
     @function_tool
     async def lister_musiques(self, context: RunContext) -> str:
@@ -278,8 +289,9 @@ class Droide(Agent):
     @function_tool
     async def attendre_reponse(self, context: RunContext) -> None:
         """Ouvre automatiquement le micro juste après ta phrase pour que l'utilisateur te réponde,
-        sans qu'il ait besoin de dire ton nom. À appeler UNIQUEMENT quand ta réponse se termine
-        par une vraie question qui attend une réponse (choix, précision, confirmation...).
+        sans redire ton nom. À appeler UNIQUEMENT quand il te manque une information
+        indispensable pour accomplir sa demande et que ta phrase se termine par la question
+        correspondante. Jamais après une action réussie, jamais pour une question de politesse.
         """
         print("💬 C-3PO attend une réponse")
         await appeler_client("ecouter_apres")
