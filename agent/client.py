@@ -1,12 +1,16 @@
-"""Client du robot : relie le micro et le haut-parleur du Pi à l'agent LiveKit.
+"""Client du robot : relie le Pi (micro, haut-parleur, caméra, moteur, yeux) à l'agent LiveKit.
 
-- Page web (port 8090) avec un bouton "maintenir pour parler" + la conversation
-- Bouton physique optionnel (GPIO25, broche 22, vers GND)
-- Les yeux s'animent quand le robot parle
+Page web (port 8090) :
+- caméra en direct
+- bouton "maintenir pour parler" + bouton physique optionnel (GPIO25, broche 22, vers GND)
+- interrupteur du haut-parleur (pour les tests)
+- commande du moteur + recalibrage
+- conversation écrite
+Au démarrage, le moteur se calibre tout seul sur les aimants.
 
-Lancement :  python3 agent/client.py   (l'agent agent/agent.py doit tourner aussi)
+Lancement :  ./agent/lancer.sh
 """
-import asyncio, json, math, os, socket, threading, time
+import asyncio, io, json, math, os, socket, sys, threading, time
 
 from aiohttp import web
 from dotenv import load_dotenv
@@ -14,6 +18,9 @@ from gpiozero import Button, PWMLED
 from livekit import api, rtc
 
 BASE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(BASE, "..", "moteur"))
+from moteur import Moteur, LIMITE_DEG   # noqa: E402
+
 load_dotenv(os.path.join(BASE, ".env.local"))
 
 MICRO       = "plughw:CARD=Audio,DEV=0"
@@ -25,6 +32,9 @@ GAIN_MICRO  = 12            # dB
 BOUTON_GPIO = 25            # broche 22 ; None pour désactiver
 RATE        = 48000
 FRAME       = RATE // 100   # 10 ms
+CAM_RES     = (640, 480)
+CAM_FPS     = 15
+PAS_BOUTON  = 15            # degrés par appui sur ◀ / ▶
 
 YEUX = [
     {"pins": (5, 6),   "vitesse": 0.8, "sens": +1},  # broches 29, 31
@@ -59,41 +69,123 @@ class Yeux:
         (self.actif.set if on else self.actif.clear)()
 
 
+# ---------- Caméra ----------
+class Camera(io.BufferedIOBase):
+    def __init__(self):
+        self.frame, self.n, self.ok, self.cam = None, 0, False, None
+        try:
+            from picamera2 import Picamera2
+            from picamera2.encoders import JpegEncoder
+            from picamera2.outputs import FileOutput
+            if not Picamera2.global_camera_info():
+                print("⚠️ Aucune caméra détectée (nappe ?)")
+                return
+            self.cam = Picamera2()
+            self.cam.configure(self.cam.create_video_configuration(
+                main={"size": CAM_RES}, controls={"FrameRate": CAM_FPS}))
+            self.cam.start_recording(JpegEncoder(), FileOutput(self))
+            self.ok = True
+            print("📷 Caméra démarrée")
+        except Exception as e:
+            print("⚠️ Caméra indisponible :", e)
+
+    def write(self, buf):
+        self.frame = bytes(buf)
+        self.n += 1
+        return len(buf)
+
+    def arreter(self):
+        if self.cam:
+            try:
+                self.cam.stop_recording()
+            except Exception:
+                pass
+
+
 # ---------- Page web ----------
 PAGE = """<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Droïde</title>
 <style>
-  body { margin:0; min-height:100vh; display:flex; flex-direction:column; align-items:center;
-         justify-content:center; gap:18px; background:#1a1a1a; color:#eee; font-family:sans-serif; padding:20px; box-sizing:border-box; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; background:#1a1a1a; color:#eee; font-family:sans-serif; padding:16px;
+         display:flex; flex-direction:column; align-items:center; gap:14px; }
   h1 { font-size:22px; font-weight:500; margin:0; }
-  #parler { width:190px; height:190px; border-radius:50%; border:4px solid #444; background:#2a2a2a;
-            color:#eee; font-size:17px; cursor:pointer; user-select:none; touch-action:none; }
+  #etat { font-size:14px; color:#aaa; }
+  .grille { display:flex; flex-wrap:wrap; gap:16px; justify-content:center; width:100%; max-width:1100px; }
+  .carte { background:#222; border:1px solid #333; border-radius:12px; padding:14px; }
+  .cam { flex:1 1 480px; max-width:660px; }
+  .cam img, .cam .vide { width:100%; aspect-ratio:4/3; border-radius:8px; background:#000; display:block; object-fit:cover; }
+  .cam .vide { display:none; align-items:center; justify-content:center; color:#777; }
+  .cmd { flex:0 1 330px; display:flex; flex-direction:column; align-items:center; gap:16px; }
+  #parler { width:170px; height:170px; border-radius:50%; border:4px solid #444; background:#2a2a2a;
+            color:#eee; font-size:16px; cursor:pointer; user-select:none; touch-action:none; }
   #parler.on { background:#c0392b; border-color:#e74c3c; }
   #parler:disabled { opacity:.4; cursor:default; }
-  #etat { font-size:14px; color:#aaa; }
-  #chat { width:min(600px,95vw); max-height:40vh; overflow-y:auto; display:flex; flex-direction:column; gap:8px; }
-  .msg { padding:10px 14px; border-radius:12px; font-size:15px; line-height:1.4; max-width:85%; }
+  .ligne { display:flex; align-items:center; gap:10px; font-size:14px; width:100%; justify-content:center; }
+  .inter { position:relative; width:46px; height:26px; background:#555; border-radius:13px; cursor:pointer; transition:background .2s; }
+  .inter.on { background:#27ae60; }
+  .inter::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; transition:left .2s; }
+  .inter.on::after { left:23px; }
+  .moteur { width:100%; border-top:1px solid #333; padding-top:14px; display:flex; flex-direction:column; gap:10px; align-items:center; }
+  .moteur h2 { font-size:15px; font-weight:500; margin:0; }
+  #angle { font-size:22px; }
+  #mmsg { font-size:13px; color:#aaa; min-height:16px; text-align:center; }
+  .boutons { display:flex; gap:8px; }
+  button.b { padding:10px 14px; border-radius:8px; border:1px solid #555; background:#2a2a2a; color:#eee; font-size:15px; cursor:pointer; }
+  button.b:disabled { opacity:.4; cursor:default; }
+  input[type=range] { width:100%; }
+  #chat { width:100%; max-width:1100px; max-height:35vh; overflow-y:auto; display:flex; flex-direction:column; gap:8px; }
+  .msg { padding:10px 14px; border-radius:12px; font-size:15px; line-height:1.4; max-width:80%; }
   .user { align-self:flex-end; background:#1e5a8a; }
   .assistant { align-self:flex-start; background:#333; }
 </style></head><body>
   <h1>Droïde majordome</h1>
   <div id="etat">Connexion...</div>
-  <button id="parler" disabled>Maintenir<br>pour parler</button>
+  <div class="grille">
+    <div class="carte cam">
+      <img id="video" src="/stream.mjpg" alt="Caméra" onerror="this.style.display='none';document.getElementById('vide').style.display='flex'">
+      <div class="vide" id="vide">Caméra indisponible</div>
+    </div>
+    <div class="carte cmd">
+      <button id="parler" disabled>Maintenir<br>pour parler</button>
+      <div class="ligne">Haut-parleur <div class="inter on" id="hp"></div></div>
+      <div class="moteur">
+        <h2>Tête</h2>
+        <div id="angle">--°</div>
+        <div class="boutons">
+          <button class="b m" data-a="gauche">◀ """ + str(PAS_BOUTON) + """°</button>
+          <button class="b m" data-a="centre">Centre</button>
+          <button class="b m" data-a="droite">""" + str(PAS_BOUTON) + """° ▶</button>
+        </div>
+        <input type="range" id="curseur" min="-""" + str(LIMITE_DEG) + """" max=\"""" + str(LIMITE_DEG) + """" step="5" value="0">
+        <button class="b" id="calib">Recalibrer</button>
+        <div id="mmsg"></div>
+      </div>
+    </div>
+  </div>
   <div id="chat"></div>
 <script>
 const $ = id => document.getElementById(id);
 const ETATS = { absent:"Robot absent (agent.py lancé ?)", initializing:"Démarrage...",
   listening:"Prêt", thinking:"🤔 Réfléchit...", speaking:"🔊 Parle...", ecoute:"🎙️ Je t'écoute..." };
-let ws, appuye = false;
+let ws, appuye = false, glisse = false;
+const envoyer = o => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
+
 function connecter() {
   ws = new WebSocket("ws://" + location.host + "/ws");
   ws.onmessage = e => {
     const d = JSON.parse(e.data);
-    if (d.type === "etat") {
-      $("etat").textContent = ETATS[d.etat] || d.etat;
-      $("parler").disabled = d.etat === "absent";
+    if (d.type === "etat") { $("etat").textContent = ETATS[d.etat] || d.etat; $("parler").disabled = d.etat === "absent"; }
+    if (d.type === "hp") $("hp").classList.toggle("on", d.on);
+    if (d.type === "moteur") {
+      $("angle").textContent = d.calibre ? (d.angle > 0 ? "+" : "") + Math.round(d.angle) + "°" : "non calibré";
+      if (!glisse && d.calibre) $("curseur").value = Math.round(d.angle);
+      document.querySelectorAll(".m").forEach(b => b.disabled = !d.calibre || d.occupe);
+      $("curseur").disabled = !d.calibre || d.occupe;
+      $("calib").disabled = d.occupe;
+      if (d.msg !== null && d.msg !== undefined) $("mmsg").textContent = d.msg;
     }
     if (d.type === "chat") {
       const m = document.createElement("div");
@@ -104,15 +196,17 @@ function connecter() {
   ws.onclose = () => { $("etat").textContent = "Déconnecté du Pi"; $("parler").disabled = true; setTimeout(connecter, 2000); };
 }
 connecter();
-function presser(on) {
-  if (on === appuye || !ws || ws.readyState !== 1) return;
-  appuye = on;
-  $("parler").classList.toggle("on", on);
-  ws.send(on ? "appui" : "relache");
-}
+
+function presser(on) { if (on === appuye) return; appuye = on; $("parler").classList.toggle("on", on); envoyer({ type:"ptt", on }); }
 const b = $("parler");
 b.addEventListener("pointerdown", () => presser(true));
 ["pointerup", "pointerleave", "pointercancel"].forEach(ev => b.addEventListener(ev, () => presser(false)));
+
+$("hp").onclick = () => envoyer({ type:"hp", on: !$("hp").classList.contains("on") });
+document.querySelectorAll(".m").forEach(bt => bt.onclick = () => envoyer({ type:"moteur", action: bt.dataset.a }));
+$("curseur").oninput = () => { glisse = true; $("angle").textContent = $("curseur").value + "°"; };
+$("curseur").onchange = () => { glisse = false; envoyer({ type:"moteur", action:"angle", valeur: +$("curseur").value }); };
+$("calib").onclick = () => envoyer({ type:"moteur", action:"calibrer" });
 </script></body></html>"""
 
 
@@ -120,11 +214,19 @@ class Client:
     def __init__(self):
         self.room = None            # créée dans lancer(), une fois la boucle asyncio démarrée
         self.yeux = Yeux()
+        self.camera = Camera()
+        try:
+            self.moteur = Moteur(log=print)
+        except Exception as e:
+            print("⚠️ Moteur indisponible :", e)
+            self.moteur = None
         self.sockets = set()
         self.etat = "absent"
         self.appuye = False
+        self.hp_actif = True
         self.loop = None
         self.dernier_appel = 0.0
+        self.moteur_msg = ""
 
     # --- diffusion vers la page web ---
     async def diffuser(self, msg):
@@ -139,16 +241,63 @@ class Client:
         self.yeux.regler(etat == "speaking")
         asyncio.ensure_future(self.diffuser({"type": "etat", "etat": etat}))
 
+    def etat_moteur(self, occupe=None):
+        m = self.moteur
+        if not m:
+            return {"type": "moteur", "angle": 0, "calibre": False, "occupe": True, "msg": "Moteur indisponible"}
+        return {"type": "moteur", "angle": round(m.angle(), 1), "calibre": m.calibre,
+                "occupe": m.occupe() if occupe is None else occupe, "msg": self.moteur_msg}
+
+    async def diffuser_moteur(self, msg=None, occupe=None):
+        if msg is not None:
+            self.moteur_msg = msg
+        await self.diffuser(self.etat_moteur(occupe))
+
+    # --- moteur ---
+    async def calibrer(self):
+        if not self.moteur or self.moteur.occupe():
+            return
+        await self.diffuser_moteur("🧭 Calibrage en cours...", occupe=True)
+        ok = await asyncio.to_thread(self.moteur.calibrer)
+        if ok is None:
+            return
+        await self.diffuser_moteur("✅ Calibré, tête centrée" if ok else "❌ Aimant avant non trouvé : tourne la tête vers l'avant et recalibre")
+
+    async def commande_moteur(self, action, valeur=None):
+        m = self.moteur
+        if not m:
+            return
+        if action == "calibrer":
+            await self.calibrer()
+            return
+        if m.occupe():
+            await self.diffuser_moteur("Moteur occupé")
+            return
+        if not m.calibre:
+            await self.diffuser_moteur("Calibre d'abord le moteur")
+            return
+        cibles = {"gauche": m.angle() - PAS_BOUTON, "droite": m.angle() + PAS_BOUTON, "centre": 0}
+        try:
+            cible = cibles[action] if action in cibles else float(valeur)
+        except (TypeError, ValueError):
+            return
+        cible = max(-LIMITE_DEG, min(LIMITE_DEG, cible))
+        await self.diffuser_moteur(f"→ {cible:+.0f}°", occupe=True)
+        await asyncio.to_thread(m.aller_angle, cible)
+        await self.diffuser_moteur("")
+
+    # --- faire venir l'agent dans la salle ---
     def agent(self):
+        if not self.room:
+            return None
         for p in self.room.remote_participants.values():
             if p.kind == rtc.ParticipantKind.PARTICIPANT_KIND_AGENT:
                 return p
         return None
 
-    # --- faire venir l'agent dans la salle ---
     async def appeler_agent(self):
         if self.agent() or time.monotonic() - self.dernier_appel < 20:
-            return                      # déjà là, ou appel récent en attente
+            return
         self.dernier_appel = time.monotonic()
         lk = api.LiveKitAPI(os.environ["LIVEKIT_URL"], os.environ["LIVEKIT_API_KEY"],
                             os.environ["LIVEKIT_API_SECRET"])
@@ -211,26 +360,59 @@ class Client:
         print("🔊 Voix de l'agent branchée sur le haut-parleur")
         try:
             async for ev in rtc.AudioStream(piste, sample_rate=RATE, num_channels=1):
-                proc.stdin.write(bytes(ev.frame.data))
+                data = bytes(ev.frame.data)
+                proc.stdin.write(data if self.hp_actif else bytes(len(data)))   # silence si coupé
                 await proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError):
             pass
         finally:
             proc.kill()
 
-    # --- page web ---
+    # --- serveur web ---
     async def page(self, request):
         return web.Response(text=PAGE, content_type="text/html")
+
+    async def flux_camera(self, request):
+        if not self.camera.ok:
+            return web.Response(status=503, text="Pas de caméra")
+        resp = web.StreamResponse(headers={
+            "Content-Type": "multipart/x-mixed-replace; boundary=FRAME", "Cache-Control": "no-cache"})
+        await resp.prepare(request)
+        dernier = -1
+        try:
+            while True:
+                if self.camera.n != dernier and self.camera.frame:
+                    dernier, f = self.camera.n, self.camera.frame
+                    await resp.write(b"--FRAME\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                     + str(len(f)).encode() + b"\r\n\r\n" + f + b"\r\n")
+                await asyncio.sleep(1 / (CAM_FPS * 2))
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        return resp
 
     async def ws_handler(self, request):
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         self.sockets.add(ws)
         await ws.send_json({"type": "etat", "etat": self.etat})
+        await ws.send_json({"type": "hp", "on": self.hp_actif})
+        await ws.send_json(self.etat_moteur())
         try:
             async for msg in ws:
-                if msg.type == web.WSMsgType.TEXT:
-                    await self.appuyer(msg.data == "appui")
+                if msg.type != web.WSMsgType.TEXT:
+                    continue
+                try:
+                    d = json.loads(msg.data)
+                except ValueError:
+                    continue
+                if d.get("type") == "ptt":
+                    await self.appuyer(bool(d.get("on")))
+                elif d.get("type") == "hp":
+                    self.hp_actif = bool(d.get("on"))
+                    print("🔊 Haut-parleur", "activé" if self.hp_actif else "coupé")
+                    await self.diffuser({"type": "hp", "on": self.hp_actif})
+                elif d.get("type") == "moteur":
+                    asyncio.ensure_future(self.commande_moteur(d.get("action"), d.get("valeur")))
         finally:
             self.sockets.discard(ws)
             if self.appuye:
@@ -239,6 +421,19 @@ class Client:
 
     async def lancer(self):
         self.loop = asyncio.get_running_loop()
+
+        # serveur web en premier, pour suivre le calibrage
+        app = web.Application()
+        app.add_routes([web.get("/", self.page), web.get("/ws", self.ws_handler),
+                        web.get("/stream.mjpg", self.flux_camera)])
+        runner = web.AppRunner(app)
+        await runner.setup()
+        await web.TCPSite(runner, port=PORT_WEB).start()
+        print(f"🌐 Ouvre http://{ip_locale()}:{PORT_WEB}")
+
+        # calibrage du moteur en arrière-plan
+        asyncio.ensure_future(self.calibrer())
+
         self.room = rtc.Room(loop=self.loop)
         room = self.room
 
@@ -280,7 +475,7 @@ class Client:
         print(f"✅ Connecté à la salle « {SALLE} »")
         if self.agent():
             self.maj_etat(self.agent().attributes.get("lk.agent.state", "listening"))
-        asyncio.ensure_future(self.surveiller_agent())   # appelle l'agent et le rappelle s'il part
+        asyncio.ensure_future(self.surveiller_agent())
 
         # bouton physique
         if BOUTON_GPIO is not None:
@@ -288,15 +483,12 @@ class Client:
             self.bouton.when_pressed = lambda: asyncio.run_coroutine_threadsafe(self.appuyer(True), self.loop)
             self.bouton.when_released = lambda: asyncio.run_coroutine_threadsafe(self.appuyer(False), self.loop)
 
-        # serveur web
-        app = web.Application()
-        app.add_routes([web.get("/", self.page), web.get("/ws", self.ws_handler)])
-        runner = web.AppRunner(app)
-        await runner.setup()
-        await web.TCPSite(runner, port=PORT_WEB).start()
-        print(f"🌐 Ouvre http://{ip_locale()}:{PORT_WEB}")
-
         await self.micro()
+
+    def fermer(self):
+        self.camera.arreter()
+        if self.moteur:
+            self.moteur.desactiver()
 
 
 def ip_locale():
@@ -311,7 +503,10 @@ def ip_locale():
 
 
 if __name__ == "__main__":
+    client = Client()
     try:
-        asyncio.run(Client().lancer())
+        asyncio.run(client.lancer())
     except KeyboardInterrupt:
         print("Arrêt")
+    finally:
+        client.fermer()

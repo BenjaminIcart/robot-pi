@@ -27,10 +27,10 @@ Puis `sudo reboot`.
 
 | Dossier | Script | Rôle |
 |---|---|---|
-| `agent/` | `lancer.sh` | Robot IA (LiveKit) : appuyer pour parler (page web port 8090 ou bouton GPIO25), voix droïde grave, yeux animés |
+| `agent/` | `lancer.sh` | Robot IA (LiveKit) : page web port 8090 avec caméra, appuyer pour parler (ou bouton GPIO25), interrupteur haut-parleur, commande de la tête ; calibrage auto sur les aimants au démarrage |
 | `robot/` | `robot.py` | Interface web (port 8080) : écoute le micro du Pi, transcrit en texte, puis le dit avec une voix robot |
 | `camera/` | `camera.py` | Détecte la caméra et diffuse le flux dans une page web (port 8000) |
-| `moteur/` | `centrage.py` | Trouve l'avant grâce aux aimants, se centre et s'arrête |
+| `moteur/` | `centrage.py` | Trouve l'avant grâce aux aimants, se centre et s'arrête (utilise `moteur.py`) |
 | `moteur/` | `test_moteur.py` | Test minimal : un tour dans chaque sens |
 | `moteur/` | `test_driver.py` | Diagnostic du TMC2209 par UART (détection, erreurs, test des fils) |
 | `yeux/` | `yeux.py` | Effet de rotation fluide (PWM) sur les 2 yeux |
