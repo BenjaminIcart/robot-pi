@@ -45,9 +45,10 @@ INSTRUCTIONS = (
     "les prix, les résultats sportifs ou tout ce que tu ne sais pas avec certitude, "
     "utilise la recherche web ; pour la météo, l'outil météo ; pour la date ou l'heure, "
     "l'outil date_heure. Résume les résultats en une ou deux phrases, sans lire les adresses web. "
-    "Tu peux aussi mettre de la musique sur ton haut-parleur avec l'outil jouer_musique : "
-    "fichiers de ton propriétaire ou radios internet (nom de radio, genre comme jazz, rock, lofi, "
-    "classique, ou ambiance). Annonce brièvement ce que tu lances. Pour couper, arreter_musique."
+    "Tu peux aussi mettre de la musique sur ton haut-parleur. Pour un morceau ou un artiste précis, "
+    "ou si on te parle de YouTube, utilise jouer_youtube. Pour un genre, une ambiance, une radio "
+    "ou les fichiers de ton propriétaire, utilise jouer_musique. Annonce en quelques mots ce que tu "
+    "lances, d'après le titre renvoyé par l'outil. Pour couper, arreter_musique."
 )
 
 SALUTATION = True       # le droïde annonce son réveil quand il rejoint la salle
@@ -225,6 +226,16 @@ class Droide(Agent):
         """
         print(f"🎵 Musique : {recherche}")
         return await appeler_client("jouer", recherche)
+
+    @function_tool
+    async def jouer_youtube(self, context: RunContext, recherche: str) -> str:
+        """Cherche un morceau précis sur YouTube et joue le premier résultat sur le haut-parleur.
+
+        Args:
+            recherche: Titre et artiste, comme dans une recherche YouTube (ex. "Get Lucky Daft Punk").
+        """
+        print(f"▶️ YouTube : {recherche}")
+        return await appeler_client("jouer_youtube", recherche)
 
     @function_tool
     async def arreter_musique(self, context: RunContext) -> str:

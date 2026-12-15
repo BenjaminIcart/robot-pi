@@ -344,7 +344,7 @@ PAGE = """<!DOCTYPE html>
     <div class="tuile"><h3>Musique</h3>
       <div>🎵 <b id="mu_titre">rien</b></div>
       <div style="display:flex;gap:6px;margin:6px 0">
-        <input id="mu_q" list="mu_liste" placeholder="radio, genre, fichier ou lien YouTube" style="flex:1;min-width:0;padding:7px;border-radius:6px;border:1px solid #555;background:#1a1a1a;color:#eee">
+        <input id="mu_q" list="mu_liste" placeholder="radio, genre, fichier, lien YouTube ou yt: titre" style="flex:1;min-width:0;padding:7px;border-radius:6px;border:1px solid #555;background:#1a1a1a;color:#eee">
         <datalist id="mu_liste"></datalist>
         <button class="b" id="mu_jouer" style="padding:6px 10px">▶</button>
         <button class="b" id="mu_stop" style="padding:6px 10px">■</button>
@@ -807,7 +807,8 @@ class Client:
 
     # --- musique ---
     async def jouer_youtube(self, lien):
-        """Lecture d'un lien YouTube : yt-dlp (audio seul) -> ffmpeg, sans fichier intermédiaire."""
+        """Lecture YouTube : yt-dlp (audio seul) -> ffmpeg, sans fichier intermédiaire.
+        `lien` est un lien YouTube ou une recherche "ytsearch1:titre artiste"."""
         await self.arreter_musique(annoncer=False)
         lecture, ecriture = os.pipe()
         yt = await asyncio.create_subprocess_exec(
@@ -826,7 +827,17 @@ class Client:
         asyncio.ensure_future(self._erreurs_youtube(yt, self.mus_proc))
         print(f"▶️ YouTube : {lien}")
         await self.diffuser(self.etat_musique())
-        return "Lecture YouTube lancée."
+        titre = await self._attendre_titre(self.mus_proc)
+        return f"Lecture lancée : {titre}." if titre else "Lecture YouTube lancée."
+
+    async def _attendre_titre(self, proc, delai=12):
+        """Attend le vrai titre (pour que le robot puisse l'annoncer)."""
+        fin = time.monotonic() + delai
+        while time.monotonic() < fin and proc is self.mus_proc:
+            if self.titre_musique and not self.titre_musique.endswith("(chargement...)"):
+                return self.titre_musique
+            await asyncio.sleep(0.2)
+        return None
 
     async def _titre_youtube(self, lien, proc):
         try:
@@ -854,9 +865,12 @@ class Client:
         lien = LIEN_YOUTUBE.search(recherche)
         if lien:
             return await self.jouer_youtube(lien.group(0))
+        q = recherche.strip()
+        if q.lower().startswith(("yt:", "youtube:")):          # "yt: titre artiste" depuis la page
+            return await self.jouer_youtube("ytsearch1:" + q.split(":", 1)[1].strip())
         res = await musique.trouver(recherche)
-        if not res:
-            return f"Je n'ai rien trouvé pour « {recherche} »."
+        if not res:                                            # rien en local ni en radio : YouTube
+            return await self.jouer_youtube("ytsearch1:" + q)
         source, titre = res
         await self.arreter_musique(annoncer=False)
         reseau = ["-reconnect", "1", "-reconnect_streamed", "1"] if source.startswith("http") else []
@@ -1056,6 +1070,10 @@ class Client:
         @room.local_participant.register_rpc_method("jouer")
         async def _rpc_jouer(data: rtc.RpcInvocationData) -> str:
             return await self.jouer_musique(data.payload)
+
+        @room.local_participant.register_rpc_method("jouer_youtube")
+        async def _rpc_youtube(data: rtc.RpcInvocationData) -> str:
+            return await self.jouer_youtube("ytsearch1:" + data.payload.strip())
 
         @room.local_participant.register_rpc_method("stop_musique")
         async def _rpc_stop(data: rtc.RpcInvocationData) -> str:
