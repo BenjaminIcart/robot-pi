@@ -46,6 +46,7 @@ Lancer un script : `python3 robot/robot.py` (l'adresse de la page web s'affiche 
 2. Mets-les dans `agent/.env.local` (créé par `install.sh` à partir de `.env.example`).
 3. Lance `./agent/lancer.sh` et ouvre l'adresse affichée (port 8090).
 4. Maintiens le bouton (page web ou bouton physique entre la broche 22 et GND), parle, relâche : le droïde répond.
+   Ou dis **« robot »**, attends le bip, pose ta question : il détecte tout seul la fin de ta phrase au silence (mot-clé à activer sur la page, réglages `MOTS_CLES`, `SILENCE_FIN` dans `agent/client.py`).
 
 **Musique et sons** : dis « mets du jazz », « mets la radio FIP » ou « mets ma musique ». Le droïde joue tes fichiers du dossier `musique/` ou une radio internet ; la case Musique de la page fait pareil, et accepte aussi un lien YouTube ou `yt: titre`. Pour un morceau précis (« mets Get Lucky de Daft Punk »), le droïde cherche lui-même sur YouTube (via yt-dlp, à garder à jour). Le son de démarrage est `sons/demarrage.mp3` (ton fichier), sinon un son synthétique.
 

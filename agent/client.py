@@ -10,7 +10,7 @@ Au démarrage, le moteur se calibre tout seul sur les aimants.
 
 Lancement :  ./agent/lancer.sh
 """
-import asyncio, io, json, math, os, re, socket, sys, threading, time
+import asyncio, io, json, math, os, queue, re, socket, sys, threading, time
 
 import numpy as np
 
@@ -35,6 +35,16 @@ GAIN_MICRO  = 6             # dB après compression (monte si l'indicateur micro
 COMPRESSION = True          # remonte la voix faible sans remonter le bruit de fond
 GAIN_MATERIEL = "100%"      # gain du micro dans ALSA, réglé au démarrage (None = ne pas toucher)
 FIN_DELAI   = 0.4           # s d'enregistrement en plus après avoir relâché (fin de phrase)
+
+# --- Mot-clé : dire "robot", attendre le bip, parler ; la fin est détectée au silence ---
+MOT_CLE_ACTIF   = True
+MOTS_CLES       = ["robot"]   # mots français du vocabulaire Vosk (ex. "robot", "majordome")
+MODELE_VOSK     = os.path.join(BASE, "..", "robot", "model")
+SILENCE_FIN     = 0.9         # s de silence après la parole = fin de la question
+ATTENTE_PAROLE  = 5.0         # s sans parole après le bip = annulation
+DUREE_MAX       = 20.0        # s max d'une question
+SEUIL_PAROLE_DB = 12          # dB au-dessus du bruit ambiant pour compter comme de la parole
+IGNORER_SI_PARLE = True       # ignore le mot-clé pendant que le robot parle (évite qu'il se déclenche seul)
 BOUTON_GPIO = 25            # broche 22 ; None pour désactiver
 RATE        = 48000
 FRAME       = RATE // 100   # 10 ms
@@ -230,6 +240,61 @@ def stats_systeme():
     return s
 
 
+# ---------- Mot-clé (Vosk, local) ----------
+class MotCle:
+    def __init__(self, mots, rappel):
+        self.ok, self.rappel = False, rappel
+        self.q = queue.Queue(maxsize=100)
+        self.mots = [musique.normaliser(m) for m in mots]
+        try:
+            from vosk import Model, KaldiRecognizer, SetLogLevel
+        except ImportError:
+            print("⚠️ Vosk absent : pas de mot-clé")
+            return
+        if not os.path.isdir(MODELE_VOSK):
+            print("⚠️ Modèle Vosk absent (relance install.sh) : pas de mot-clé")
+            return
+        SetLogLevel(-1)
+        self.KaldiRecognizer = KaldiRecognizer
+        self.model = Model(MODELE_VOSK)
+        self.grammaire = json.dumps(list(mots) + ["[unk]"], ensure_ascii=False)
+        self.ok = True
+        threading.Thread(target=self._boucle, daemon=True).start()
+        print(f"👂 Mot-clé actif : {', '.join(mots)}")
+
+    def envoyer(self, data48k):
+        if not self.ok:
+            return
+        x = np.frombuffer(data48k, np.int16).reshape(-1, 3).mean(axis=1)    # 48 kHz -> 16 kHz
+        try:
+            self.q.put_nowait(x.astype(np.int16).tobytes())
+        except queue.Full:
+            pass
+
+    def vider(self):
+        while not self.q.empty():
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+
+    def _boucle(self):
+        rec = self.KaldiRecognizer(self.model, 16000, self.grammaire)
+        buf, dernier = b"", 0.0
+        while True:
+            buf += self.q.get()
+            if len(buf) < 3200:                                # traite par blocs de 0,1 s
+                continue
+            fin = rec.AcceptWaveform(buf)
+            buf = b""
+            res = json.loads(rec.Result() if fin else rec.PartialResult())
+            texte = musique.normaliser(res.get("text" if fin else "partial", ""))
+            if texte and any(m in texte.split() for m in self.mots) and time.monotonic() - dernier > 2:
+                dernier = time.monotonic()
+                rec.Reset()
+                self.rappel()
+
+
 # ---------- Détection de visages ----------
 class Detecteur:
     def __init__(self, taille):
@@ -408,6 +473,7 @@ PAGE = """<!DOCTYPE html>
     <div class="carte cmd">
       <button id="parler" disabled>Maintenir<br>pour parler</button>
       <div class="ligne">🎙️ <div class="vu"><div id="vumic"></div></div></div>
+      <div class="ligne">Mot-clé « """ + " / ".join(MOTS_CLES) + """ » <div class="inter" id="motcle"></div></div>
       <div class="ligne">Haut-parleur <div class="inter on" id="hp"></div></div>
       <div class="ligne">🔈 <input type="range" id="volume" min="0" max="__VOLMAX__" step="5" value="100" style="flex:1"> <span id="vval" style="min-width:42px">100 %</span></div>
       <div class="moteur">
@@ -485,6 +551,7 @@ function connecter() {
     if (d.type === "etat") { $("etat").textContent = ETATS[d.etat] || d.etat; $("parler").disabled = d.etat === "absent"; }
     if (d.type === "hp") $("hp").classList.toggle("on", d.on);
     if (d.type === "suivi") $("suivi").classList.toggle("on", d.on);
+    if (d.type === "motcle") $("motcle").classList.toggle("on", d.on);
     if (d.type === "micro") { $("vumic").style.width = d.niveau + "%";
       $("vumic").style.background = d.niveau > 92 ? "#e74c3c" : d.niveau > 35 ? "#2ecc71" : "#7f8c8d"; }
     if (d.type === "volume" && !reglageVol) { $("volume").value = d.valeur; $("vval").textContent = d.valeur + " %"; }
@@ -561,6 +628,7 @@ $("hp").onclick = () => envoyer({ type:"hp", on: !$("hp").classList.contains("on
 $("volume").oninput = () => { reglageVol = true; $("vval").textContent = $("volume").value + " %";
   envoyer({ type:"volume", valeur: +$("volume").value }); };
 $("volume").onchange = () => { reglageVol = false; };
+$("motcle").onclick = () => envoyer({ type:"motcle", on: !$("motcle").classList.contains("on") });
 $("suivi").onclick = () => envoyer({ type:"suivi", on: !$("suivi").classList.contains("on") });
 function jouer() {
   const q = $("mu_q").value.trim();
@@ -597,6 +665,7 @@ class Client:
         self.redemarrage = None
         self.yeux = Yeux()
         self.camera = Camera(sur_visages=self.sur_visages)
+        self.mot_cle = MotCle(MOTS_CLES, self.sur_mot_cle)
         try:
             self.moteur = Moteur(log=print)
         except Exception as e:
@@ -606,6 +675,9 @@ class Client:
         self.etat = "absent"
         self.appuye = False
         self.fin_en_attente = False
+        self.mot_cle_actif = MOT_CLE_ACTIF
+        self.tour = None              # question lancée par le mot-clé
+        self.bruit_db = -60.0         # bruit ambiant estimé
         self.hp_actif = True
         reglages = self.charger_reglages()
         self.volume = reglages.get("volume", 100)
@@ -792,7 +864,9 @@ class Client:
             await asyncio.sleep(5)
 
     # --- appuyer pour parler ---
-    async def appuyer(self, on):
+    async def appuyer(self, on, auto=False):
+        if not auto:
+            self.tour = None                           # le bouton reprend la main
         if on == self.appuye:
             return
         self.appuye = on
@@ -819,6 +893,54 @@ class Client:
             print("🎙️ Appui" if on else "⏹️ Relâché")
         except Exception as e:
             print("⚠️ RPC :", e)
+
+    # --- mot-clé + fin de phrase au silence ---
+    def sur_mot_cle(self):
+        """Appelé depuis le thread Vosk."""
+        if self.loop:
+            self.loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self.declencher_mot_cle()))
+
+    async def declencher_mot_cle(self):
+        if not self.mot_cle_actif or self.appuye or self.tour or not self.agent():
+            return
+        if IGNORER_SI_PARLE and self.etat == "speaking":
+            return
+        print("🗣️ Mot-clé entendu")
+        await self.appuyer(True, auto=True)            # ouvre le micro de l'agent + bip
+        t = time.monotonic()
+        self.tour = {"debut": t, "parole": False, "dernier_son": t}
+
+    def suivre_tour(self, db):
+        """Appelé toutes les 10 ms avec le niveau du micro (dB)."""
+        if not self.tour:
+            if db < self.bruit_db + 6:                 # met à jour le bruit ambiant (hors parole)
+                self.bruit_db = 0.995 * self.bruit_db + 0.005 * db
+            return
+        t, tour = time.monotonic(), self.tour
+        if db > max(self.bruit_db + SEUIL_PAROLE_DB, -50):
+            tour["parole"], tour["dernier_son"] = True, t
+        if tour["parole"] and t - tour["dernier_son"] > SILENCE_FIN:
+            self.tour = None
+            asyncio.ensure_future(self.appuyer(False, auto=True))
+        elif not tour["parole"] and t - tour["debut"] > ATTENTE_PAROLE:
+            self.tour = None
+            asyncio.ensure_future(self.annuler_tour())
+        elif t - tour["debut"] > DUREE_MAX:
+            self.tour = None
+            asyncio.ensure_future(self.appuyer(False, auto=True))
+
+    async def annuler_tour(self):
+        self.appuye = False
+        a = self.agent()
+        if a:
+            try:
+                await self.room.local_participant.perform_rpc(
+                    destination_identity=a.identity, method="cancel_turn", payload="")
+            except Exception:
+                pass
+        self.effets += self.ton(500, 60, 0.15) + bytes(int(RATE * 0.06) * 2) + self.ton(400, 80, 0.15)
+        print("↩️ Rien entendu, annulé")
+        await self.diffuser({"type": "etat", "etat": "listening"})
 
     # --- micro du Pi -> salle ---
     async def regler_gain_materiel(self):
@@ -851,9 +973,13 @@ class Client:
             while True:
                 data = await proc.stdout.readexactly(FRAME * 2)
                 await source.capture_frame(rtc.AudioFrame(data, RATE, 1, FRAME))
+                x = np.frombuffer(data, np.int16).astype(np.float32)
+                p = float((x * x).mean())
+                self.suivre_tour(10 * math.log10(p / 32768 ** 2 + 1e-10))
+                if self.mot_cle_actif and not self.appuye:
+                    self.mot_cle.envoyer(data)
                 if self.sockets:                       # indicateur de niveau (10 fois/s)
-                    x = np.frombuffer(data, np.int16).astype(np.float32)
-                    somme += float((x * x).mean())
+                    somme += p
                     compte += 1
                     if compte == 10:
                         db = 10 * math.log10(somme / compte / 32768 ** 2 + 1e-10)
@@ -1098,6 +1224,7 @@ class Client:
         await ws.send_json({"type": "volume", "valeur": self.volume})
         await ws.send_json(self.etat_musique())
         await ws.send_json({"type": "suivi", "on": self.suivi})
+        await ws.send_json({"type": "motcle", "on": self.mot_cle_actif and self.mot_cle.ok})
         await ws.send_json(self.etat_moteur())
         await ws.send_json(self.etat_yeux())
         await ws.send_json(self.etat_aimants())
@@ -1143,6 +1270,11 @@ class Client:
                 elif d.get("type") == "yeux":
                     self.yeux.tester(bool(d.get("test")))
                     await self.diffuser(self.etat_yeux())
+                elif d.get("type") == "motcle":
+                    self.mot_cle_actif = bool(d.get("on")) and self.mot_cle.ok
+                    self.mot_cle.vider()
+                    print("👂 Mot-clé", "activé" if self.mot_cle_actif else "désactivé")
+                    await self.diffuser({"type": "motcle", "on": self.mot_cle_actif})
                 elif d.get("type") == "suivi":
                     self.suivi = bool(d.get("on"))
                     print("🙂 Suivi des visages", "activé" if self.suivi else "désactivé")
