@@ -36,15 +36,26 @@ COMPRESSION = True          # remonte la voix faible sans remonter le bruit de f
 GAIN_MATERIEL = "100%"      # gain du micro dans ALSA, réglé au démarrage (None = ne pas toucher)
 FIN_DELAI   = 0.4           # s d'enregistrement en plus après avoir relâché (fin de phrase)
 
-# --- Mot-clé : dire "robot", attendre le bip, parler ; la fin est détectée au silence ---
+# --- Mot-clé : dire "C-3PO", attendre le bip, parler ; la fin est détectée au silence ---
 MOT_CLE_ACTIF   = True
-MOTS_CLES       = ["robot"]   # mots français du vocabulaire Vosk (ex. "robot", "majordome")
+MOT_CLE_NOM     = "C-3PO"
+# Vosk entend "cé trois pé o" : on lui donne les façons possibles de l'écrire...
+MOT_CLE_MOTS    = ["c", "c'est", "ces", "ses", "ce", "se", "trois", "p", "paix", "pet", "pé",
+                   "o", "oh", "au", "aux", "eau", "haut"]
+# ...puis on vérifie que les sons arrivent dans l'ordre ("cé" facultatif, parfois mal entendu)
+MOT_CLE_REGEX   = re.compile(r"(?:\b(?:c|c'est|ces|ses|ce|se)\s+)?\btrois\s+(?:p|paix|pet|pe)\s+(?:o|oh|au|aux|eau|haut)\b")
 MODELE_VOSK     = os.path.join(BASE, "..", "robot", "model")
-SILENCE_FIN     = 0.9         # s de silence après la parole = fin de la question
-ATTENTE_PAROLE  = 5.0         # s sans parole après le bip = annulation
-DUREE_MAX       = 20.0        # s max d'une question
-SEUIL_PAROLE_DB = 12          # dB au-dessus du bruit ambiant pour compter comme de la parole
 IGNORER_SI_PARLE = True       # ignore le mot-clé pendant que le robot parle (évite qu'il se déclenche seul)
+
+# --- Fin de phrase (détection au silence) ---
+SILENCE_FIN       = 1.3       # s de silence = fin de la question (après une vraie phrase)
+SILENCE_FIN_DEBUT = 2.0       # s de silence toléré quand on a encore peu parlé ("euh... alors...")
+PAROLE_MIN        = 1.2       # s de parole en dessous desquelles on utilise SILENCE_FIN_DEBUT
+ATTENTE_PAROLE    = 6.0       # s sans parole après le bip = annulation
+DUREE_MAX         = 25.0      # s max d'une question
+SEUIL_PAROLE_DB   = 10        # dB au-dessus du bruit pour DÉMARRER/compter de la parole
+SEUIL_MAINTIEN_DB = 5         # dB au-dessus du bruit qui suffisent à dire "on parle encore"
+                              # (fins de mots, voix qui baisse en fin de phrase)
 BOUTON_GPIO = 25            # broche 22 ; None pour désactiver
 RATE        = 48000
 FRAME       = RATE // 100   # 10 ms
@@ -242,10 +253,9 @@ def stats_systeme():
 
 # ---------- Mot-clé (Vosk, local) ----------
 class MotCle:
-    def __init__(self, mots, rappel):
-        self.ok, self.rappel = False, rappel
+    def __init__(self, mots, regex, rappel):
+        self.ok, self.rappel, self.regex = False, rappel, regex
         self.q = queue.Queue(maxsize=100)
-        self.mots = [musique.normaliser(m) for m in mots]
         try:
             from vosk import Model, KaldiRecognizer, SetLogLevel
         except ImportError:
@@ -260,7 +270,7 @@ class MotCle:
         self.grammaire = json.dumps(list(mots) + ["[unk]"], ensure_ascii=False)
         self.ok = True
         threading.Thread(target=self._boucle, daemon=True).start()
-        print(f"👂 Mot-clé actif : {', '.join(mots)}")
+        print(f"👂 Mot-clé actif : {MOT_CLE_NOM}")
 
     def envoyer(self, data48k):
         if not self.ok:
@@ -289,7 +299,7 @@ class MotCle:
             buf = b""
             res = json.loads(rec.Result() if fin else rec.PartialResult())
             texte = musique.normaliser(res.get("text" if fin else "partial", ""))
-            if texte and any(m in texte.split() for m in self.mots) and time.monotonic() - dernier > 2:
+            if texte and self.regex.search(texte) and time.monotonic() - dernier > 2:
                 dernier = time.monotonic()
                 rec.Reset()
                 self.rappel()
@@ -473,7 +483,7 @@ PAGE = """<!DOCTYPE html>
     <div class="carte cmd">
       <button id="parler" disabled>Maintenir<br>pour parler</button>
       <div class="ligne">🎙️ <div class="vu"><div id="vumic"></div></div></div>
-      <div class="ligne">Mot-clé « """ + " / ".join(MOTS_CLES) + """ » <div class="inter" id="motcle"></div></div>
+      <div class="ligne">Mot-clé « """ + MOT_CLE_NOM + """ » <div class="inter" id="motcle"></div></div>
       <div class="ligne">Haut-parleur <div class="inter on" id="hp"></div></div>
       <div class="ligne">🔈 <input type="range" id="volume" min="0" max="__VOLMAX__" step="5" value="100" style="flex:1"> <span id="vval" style="min-width:42px">100 %</span></div>
       <div class="moteur">
@@ -665,7 +675,7 @@ class Client:
         self.redemarrage = None
         self.yeux = Yeux()
         self.camera = Camera(sur_visages=self.sur_visages)
-        self.mot_cle = MotCle(MOTS_CLES, self.sur_mot_cle)
+        self.mot_cle = MotCle(MOT_CLE_MOTS, MOT_CLE_REGEX, self.sur_mot_cle)
         try:
             self.moteur = Moteur(log=print)
         except Exception as e:
@@ -678,6 +688,8 @@ class Client:
         self.mot_cle_actif = MOT_CLE_ACTIF
         self.tour = None              # question lancée par le mot-clé
         self.bruit_db = -60.0         # bruit ambiant estimé
+        from collections import deque
+        self.historique_db = deque(maxlen=300)    # 3 s de niveaux micro (hors question)
         self.hp_actif = True
         reglages = self.charger_reglages()
         self.volume = reglages.get("volume", 100)
@@ -908,21 +920,30 @@ class Client:
         print("🗣️ Mot-clé entendu")
         await self.appuyer(True, auto=True)            # ouvre le micro de l'agent + bip
         t = time.monotonic()
-        self.tour = {"debut": t, "parole": False, "dernier_son": t}
+        self.tour = {"debut": t, "parole": 0.0, "dernier_son": t}
 
     def suivre_tour(self, db):
         """Appelé toutes les 10 ms avec le niveau du micro (dB)."""
         if not self.tour:
-            if db < self.bruit_db + 6:                 # met à jour le bruit ambiant (hors parole)
-                self.bruit_db = 0.995 * self.bruit_db + 0.005 * db
+            # bruit ambiant = 20e percentile des 3 dernières secondes : suit le bruit
+            # dans les deux sens, sans être faussé par la voix, la musique ou un bip
+            self.historique_db.append(db)
+            if len(self.historique_db) >= 50 and len(self.historique_db) % 10 == 0:
+                self.bruit_db = float(np.percentile(self.historique_db, 20))
             return
         t, tour = time.monotonic(), self.tour
-        if db > max(self.bruit_db + SEUIL_PAROLE_DB, -50):
-            tour["parole"], tour["dernier_son"] = True, t
-        if tour["parole"] and t - tour["dernier_son"] > SILENCE_FIN:
+        seuil_parole = max(self.bruit_db + SEUIL_PAROLE_DB, -50)
+        seuil_maintien = max(self.bruit_db + SEUIL_MAINTIEN_DB, -55)
+        if db > seuil_parole:
+            tour["parole"] += 0.01                     # durée de parole cumulée
+            tour["dernier_son"] = t
+        elif tour["parole"] and db > seuil_maintien:   # voix qui baisse : on parle encore
+            tour["dernier_son"] = t
+        silence_requis = SILENCE_FIN if tour["parole"] >= PAROLE_MIN else SILENCE_FIN_DEBUT
+        if tour["parole"] >= 0.15 and t - tour["dernier_son"] > silence_requis:
             self.tour = None
             asyncio.ensure_future(self.appuyer(False, auto=True))
-        elif not tour["parole"] and t - tour["debut"] > ATTENTE_PAROLE:
+        elif tour["parole"] < 0.15 and t - tour["debut"] > ATTENTE_PAROLE:
             self.tour = None
             asyncio.ensure_future(self.annuler_tour())
         elif t - tour["debut"] > DUREE_MAX:
@@ -941,6 +962,32 @@ class Client:
         self.effets += self.ton(500, 60, 0.15) + bytes(int(RATE * 0.06) * 2) + self.ton(400, 80, 0.15)
         print("↩️ Rien entendu, annulé")
         await self.diffuser({"type": "etat", "etat": "listening"})
+
+    # --- volume demandé à la voix (outil de l'agent) ---
+    async def regler_volume_agent(self, d):
+        cible = "musique" if d.get("cible") == "musique" else "general"
+        maxi = 100 if cible == "musique" else VOLUME_MAX
+        actuel = self.volume_musique if cible == "musique" else self.volume
+        action, valeur = d.get("action", "regler"), d.get("valeur")
+        try:
+            if action == "monter":
+                nouveau = actuel + int(valeur or 15)
+            elif action == "baisser":
+                nouveau = actuel - int(valeur or 15)
+            else:
+                nouveau = int(valeur)
+        except (TypeError, ValueError):
+            return "Valeur de volume invalide."
+        nouveau = max(0, min(maxi, nouveau))
+        if cible == "musique":
+            self.volume_musique = nouveau
+            await self.diffuser(self.etat_musique())
+        else:
+            self.volume = nouveau
+            await self.diffuser({"type": "volume", "valeur": self.volume})
+        self.enregistrer_reglages()
+        print(f"🔈 Volume {cible} : {actuel} → {nouveau} % (demandé à la voix)")
+        return f"Volume général : {self.volume} %, volume musique : {self.volume_musique} %."
 
     # --- micro du Pi -> salle ---
     async def regler_gain_materiel(self):
@@ -1366,6 +1413,10 @@ class Client:
         @room.local_participant.register_rpc_method("stop_musique")
         async def _rpc_stop(data: rtc.RpcInvocationData) -> str:
             return await self.arreter_musique()
+
+        @room.local_participant.register_rpc_method("volume")
+        async def _rpc_volume(data: rtc.RpcInvocationData) -> str:
+            return await self.regler_volume_agent(json.loads(data.payload or "{}"))
 
         @room.local_participant.register_rpc_method("lister_musiques")
         async def _rpc_lister(data: rtc.RpcInvocationData) -> str:

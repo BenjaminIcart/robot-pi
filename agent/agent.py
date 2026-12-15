@@ -52,7 +52,9 @@ INSTRUCTIONS = (
     "Tu peux aussi mettre de la musique sur ton haut-parleur. Pour un morceau ou un artiste précis, "
     "ou si on te parle de YouTube, utilise jouer_youtube. Pour un genre, une ambiance, une radio "
     "ou les fichiers de ton propriétaire, utilise jouer_musique. Annonce en quelques mots ce que tu "
-    "lances, d'après le titre renvoyé par l'outil. Pour couper, arreter_musique."
+    "lances, d'après le titre renvoyé par l'outil. Pour couper, arreter_musique. "
+    "Ne change JAMAIS le volume de ta propre initiative : utilise l'outil volume uniquement "
+    "quand on te demande explicitement de monter, baisser ou régler le son ou la musique."
 )
 
 SALUTATION = True       # le droïde annonce son réveil quand il rejoint la salle
@@ -245,6 +247,20 @@ class Droide(Agent):
     async def arreter_musique(self, context: RunContext) -> str:
         """Arrête la musique en cours."""
         return await appeler_client("stop_musique")
+
+    @function_tool
+    async def volume(self, context: RunContext, cible: str, action: str, valeur: int | None = None) -> str:
+        """Règle le volume du haut-parleur. À utiliser UNIQUEMENT si l'utilisateur le demande
+        explicitement (ex. "monte le son", "baisse la musique", "mets le volume à 50").
+
+        Args:
+            cible: "general" pour le volume général, "musique" pour le volume de la musique.
+            action: "monter", "baisser" ou "regler".
+            valeur: Pour "regler", le volume voulu en pourcentage (0 à 100, jusqu'à 150 pour le général).
+                Pour "monter"/"baisser", l'écart en points (15 si non précisé).
+        """
+        print(f"🔈 Volume : {cible} {action} {valeur}")
+        return await appeler_client("volume", json.dumps({"cible": cible, "action": action, "valeur": valeur}))
 
     @function_tool
     async def lister_musiques(self, context: RunContext) -> str:
