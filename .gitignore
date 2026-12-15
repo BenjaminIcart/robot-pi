@@ -22,5 +22,5 @@ agent/reglages.json
 
 # Fichiers audio personnels
 musique/
-sons/demarrage.*
+sons/
 agent/vie.json

@@ -73,7 +73,11 @@ CAM_FLIP_V  = 1             # retournement vertical (0/1) ; les deux à 1 = rota
 PAS_BOUTON  = 15            # degrés par appui sur ◀ / ▶
 VOLUME_MAX  = 150           # % (au-delà de 100 %, la voix peut saturer)
 FICHIER_REGLAGES = os.path.join(BASE, "reglages.json")
-SONS        = os.path.join(BASE, "..", "sons")   # mets ton son de démarrage ici : sons/demarrage.mp3
+SONS        = os.path.join(BASE, "..", "sons")   # sons personnalisés (importables depuis la page)
+SONS_NOMS   = {"demarrage": "Démarrage", "debut_ecoute": "Début d'écoute",
+               "fin_ecoute": "Fin d'écoute", "annulation": "Rien entendu"}
+SONS_DUREE_MAX = {"demarrage": 15, "debut_ecoute": 3, "fin_ecoute": 3, "annulation": 3}   # secondes
+SONS_EXT    = (".mp3", ".wav", ".ogg", ".m4a", ".flac", ".opus", ".webm", ".aac")
 BIP_PTT     = True          # petit bip quand on appuie / relâche pour parler
 DUCKING     = 0.2           # volume de la musique pendant que le robot parle
 DUCKING_ECOUTE = 0.0        # volume de la musique pendant qu'il t'écoute (0 = coupée, pour bien t'entendre)
@@ -100,43 +104,56 @@ YEUX = [
 
 
 # ---------- Yeux ----------
+YEUX_LUM_BASSE   = 0.5      # oscillation au repos / musique : de 50 %...
+YEUX_LUM_HAUTE   = 1.0      # ...à 100 %
+YEUX_PERIODE     = 3.0      # s par respiration au repos
+YEUX_PERIODE_MUS = 1.2      # s par oscillation pendant la musique
+
+
 class Yeux:
+    """3 modes : "parle" (rotation), "musique" (zones en opposition), "repos" (respiration)."""
     def __init__(self):
         for y in YEUX:
             y["leds"] = [PWMLED(p, frequency=400) for p in y["pins"]]
-        self.actif = threading.Event()
-        self.parle = False          # allumés parce que le robot parle
-        self.test = False           # allumés à la main depuis la page
+        self.parle = False          # le robot parle
+        self.test = False           # rotation forcée depuis la page
+        self.musique = False        # une musique joue
         threading.Thread(target=self._boucle, daemon=True).start()
 
-    def _boucle(self):
-        while True:
-            self.actif.wait()
-            t0 = time.monotonic()
-            while self.actif.is_set():
-                t = time.monotonic() - t0
-                for y in YEUX:
-                    a = 2 * math.pi * y["vitesse"] * t * y["sens"]
-                    y["leds"][0].value = (0.5 + 0.5 * math.sin(a)) ** 2.2
-                    y["leds"][1].value = (0.5 + 0.5 * math.sin(a + math.pi)) ** 2.2
-                time.sleep(0.01)
-            for y in YEUX:
-                for led in y["leds"]:
-                    led.off()
+    def mode(self):
+        if self.parle or self.test:
+            return "parle"
+        return "musique" if self.musique else "repos"
 
-    def _maj(self):
-        (self.actif.set if (self.parle or self.test) else self.actif.clear)()
+    def _boucle(self):
+        t0 = time.monotonic()
+        while True:
+            t = time.monotonic() - t0
+            mode = self.mode()
+            for y in YEUX:
+                if mode == "parle":
+                    a = 2 * math.pi * y["vitesse"] * t * y["sens"]
+                    v0 = (0.5 + 0.5 * math.sin(a)) ** 2.2
+                    v1 = (0.5 + 0.5 * math.sin(a + math.pi)) ** 2.2
+                else:
+                    periode = YEUX_PERIODE_MUS if mode == "musique" else YEUX_PERIODE
+                    a = 2 * math.pi * t / periode
+                    ecart = YEUX_LUM_HAUTE - YEUX_LUM_BASSE
+                    v0 = YEUX_LUM_BASSE + ecart * (0.5 + 0.5 * math.sin(a))
+                    # musique : la 2e zone en opposition ; repos : toutes les zones ensemble
+                    v1 = YEUX_LUM_BASSE + ecart * (0.5 + 0.5 * math.sin(a + (math.pi if mode == "musique" else 0)))
+                y["leds"][0].value = v0
+                y["leds"][1].value = v1
+            time.sleep(0.02)
 
     def regler(self, on):
         self.parle = on
-        self._maj()
 
     def tester(self, on):
         self.test = on
-        self._maj()
 
     def allumes(self):
-        return self.actif.is_set()
+        return True
 
 
 # ---------- Dernier redémarrage ----------
@@ -474,11 +491,20 @@ PAGE = """<!DOCTYPE html>
   .petit { color:#888; font-size:12px; }
   .yeux { display:flex; gap:14px; margin:4px 0 8px; }
   .oeil { width:38px; height:38px; border-radius:50%; background:#2b2b2b; border:2px solid #444; }
-  .oeil.on { border-color:#3498db; animation:tourne 1.25s linear infinite; }
-  .oeil.d.on { animation-direction:reverse; }
+  .oeil.parle { border-color:#3498db; animation:tourne 1.25s linear infinite; }
+  .oeil.d.parle { animation-direction:reverse; }
+  .oeil.repos { border-color:#3498db; animation:respire 3s ease-in-out infinite; }
+  .oeil.musique { border-color:#3498db; animation:respire 1.2s ease-in-out infinite; }
+  .oeil.d.musique { animation-delay:-0.6s; }
+  @keyframes respire { 0%,100% { box-shadow:inset 0 0 10px #3498db88, 0 0 4px #3498db88; }
+                       50% { box-shadow:inset 0 0 18px #3498db, 0 0 12px #3498db; } }
   @keyframes tourne { 0% { box-shadow:inset 10px 0 12px #3498db, 0 0 10px #3498db; }
                       50% { box-shadow:inset -10px 0 12px #3498db, 0 0 4px #3498db; }
                       100% { box-shadow:inset 10px 0 12px #3498db, 0 0 10px #3498db; } }
+  .son { display:flex; align-items:center; gap:4px; line-height:1.3; margin:3px 0; }
+  .son .n { flex:1; min-width:0; }
+  .son .n small { display:block; color:#888; font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .son button { padding:3px 7px; border-radius:6px; border:1px solid #555; background:#2a2a2a; color:#eee; cursor:pointer; font-size:13px; }
   .chaud { color:#e67e22; } .brulant { color:#e74c3c; }
   .user { align-self:flex-end; background:#1e5a8a; }
   .assistant { align-self:flex-start; background:#333; }
@@ -532,9 +558,15 @@ PAGE = """<!DOCTYPE html>
       <div style="display:flex;align-items:center;gap:6px">Volume <input type="range" id="mu_vol" min="0" max="100" step="5" style="flex:1"></div>
       <div class="petit" id="mu_msg"></div>
     </div>
+    <div class="tuile"><h3>Sons</h3>
+      <div id="sons"></div>
+      <input type="file" id="son_fichier" accept="audio/*" style="display:none">
+      <div class="petit" id="son_msg"></div>
+    </div>
     <div class="tuile"><h3>Yeux</h3>
       <div class="yeux"><div class="oeil" id="o_g"></div><div class="oeil d" id="o_d"></div></div>
-      <button class="b" id="testyeux">Tester les yeux</button>
+      <div class="petit">Mode : <span id="yeuxmode">-</span></div>
+      <button class="b" id="testyeux">Tester la rotation</button>
     </div>
     <div class="tuile"><h3>Moteur</h3>
       <div>Alimenté : <b id="m_actif">-</b></div>
@@ -600,6 +632,13 @@ function connecter() {
       $("mu_liste").innerHTML = d.fichiers.map(f => `<option value="${f.replace(/"/g, "&quot;")}">`).join("");
     }
     if (d.type === "musique_msg") $("mu_msg").textContent = d.msg;
+    if (d.type === "sons") {
+      $("sons").innerHTML = d.sons.map(x => `<div class="son"><div class="n">${x.nom}
+        <small>${x.fichier ? "🎵 " + x.fichier.replace(/</g, "&lt;") : "par défaut"}</small></div>
+        <button title="Écouter sur le robot" onclick="testerSon('${x.id}')">▶</button>
+        <button title="Importer un fichier" onclick="importerSon('${x.id}')">📂</button>
+        ${x.fichier ? `<button title="Revenir au son par défaut" onclick="resetSon('${x.id}')">↺</button>` : ""}</div>`).join("");
+    }
     if (d.type === "redemarrage") {
       $("r_boot").textContent = d.boot || "?";
       const a = $("r_arret"); a.textContent = d.arret;
@@ -617,8 +656,9 @@ function connecter() {
       $("vu_avant").textContent = deg(d.vus.avant); $("vu_arriere").textContent = deg(d.vus.arriere);
     }
     if (d.type === "yeux") {
-      $("o_g").classList.toggle("on", d.on); $("o_d").classList.toggle("on", d.on);
-      $("testyeux").textContent = d.test ? "Arrêter le test" : "Tester les yeux";
+      ["o_g", "o_d"].forEach(id => { $(id).classList.remove("parle", "musique", "repos"); $(id).classList.add(d.mode); });
+      $("yeuxmode").textContent = { parle:"parle (rotation)", musique:"musique (zones opposées)", repos:"repos (respiration)" }[d.mode];
+      $("testyeux").textContent = d.test ? "Arrêter le test" : "Tester la rotation";
       $("testyeux").dataset.test = d.test ? "1" : "";
     }
     if (d.type === "systeme") {
@@ -689,6 +729,23 @@ async function micPc() {
 }
 $("mic_pc").onclick = () => { if (!micpc) micPc(); };
 $("mic_robot").onclick = () => { arreterMicPc(); $("micmsg").textContent = ""; envoyer({ type:"micro_source", source:"robot" }); };
+// --- sons personnalisables ---
+let sonCible = null;
+function importerSon(id) { sonCible = id; $("son_fichier").value = ""; $("son_fichier").click(); }
+$("son_fichier").onchange = async () => {
+  const f = $("son_fichier").files[0];
+  if (!f || !sonCible) return;
+  if (f.size > 10 * 1024 * 1024) { $("son_msg").textContent = "Fichier trop gros (10 Mo max)"; return; }
+  $("son_msg").textContent = "Envoi...";
+  const fd = new FormData(); fd.append("fichier", f);
+  try {
+    const r = await fetch("/son/" + sonCible, { method: "POST", body: fd });
+    const j = await r.json();
+    $("son_msg").textContent = r.ok ? "Son remplacé ✅" : "Erreur : " + j.erreur;
+  } catch (e) { $("son_msg").textContent = "Erreur d'envoi : " + e.message; }
+};
+async function resetSon(id) { $("son_msg").textContent = ""; await fetch("/son/" + id, { method: "DELETE" }); }
+async function testerSon(id) { await fetch("/son/" + id + "/tester", { method: "POST" }); }
 $("motcle").onclick = () => envoyer({ type:"motcle", on: !$("motcle").classList.contains("on") });
 $("suivi").onclick = () => envoyer({ type:"suivi", on: !$("suivi").classList.contains("on") });
 function jouer() {
@@ -758,6 +815,7 @@ class Client:
         self.voix, self.mus, self.effets = bytearray(), bytearray(), bytearray()
         self.mus_proc, self.mus_tache = None, None
         self.mus_annexes = []
+        self.sons_perso = {}
         self.dernier_appel = 0.0
         self.moteur_msg = ""
 
@@ -792,7 +850,7 @@ class Client:
         asyncio.ensure_future(self.diffuser({"type": "etat", "etat": etat}))
 
     def etat_yeux(self):
-        return {"type": "yeux", "on": self.yeux.allumes(), "test": self.yeux.test}
+        return {"type": "yeux", "mode": self.yeux.mode(), "test": self.yeux.test}
 
     def etat_aimants(self):
         return {"type": "aimants", "avant": self.aimants[0], "arriere": self.aimants[1],
@@ -810,6 +868,11 @@ class Client:
         while True:
             await asyncio.sleep(0.05)
             tick += 1
+            self.yeux.musique = self.titre_musique is not None
+            mode = self.yeux.mode()
+            if mode != getattr(self, "mode_yeux", None):
+                self.mode_yeux = mode
+                await self.diffuser(self.etat_yeux())
             m = self.moteur
             if m:
                 etat = (m.avant.btn.is_pressed, m.arriere.btn.is_pressed)
@@ -959,7 +1022,7 @@ class Client:
             await self.room.local_participant.perform_rpc(
                 destination_identity=a.identity, method="start_turn" if on else "end_turn", payload="")
             if BIP_PTT:                                # bip quand le micro est vraiment ouvert/fermé
-                self.effets += self.ton(880, 70, 0.2) if on else self.ton(660, 70, 0.2)
+                self.effets += self.son("debut_ecoute" if on else "fin_ecoute")
             await self.diffuser({"type": "etat", "etat": "ecoute" if on else "transcription"})
             print("🎙️ Appui" if on else "⏹️ Relâché")
         except Exception as e:
@@ -1054,7 +1117,7 @@ class Client:
                     destination_identity=a.identity, method="cancel_turn", payload="")
             except Exception:
                 pass
-        self.effets += self.ton(500, 60, 0.15) + bytes(int(RATE * 0.06) * 2) + self.ton(400, 80, 0.15)
+        self.effets += self.son("annulation")
         print("↩️ Rien entendu, annulé")
         await self.diffuser({"type": "etat", "etat": "listening"})
 
@@ -1222,21 +1285,92 @@ class Client:
                 self.ton(900, 90), self.ton(1800, 140, 0.25, 1400)]
         return b"".join(sons)
 
+    # --- sons personnalisables ---
+    def son_par_defaut(self, nom):
+        if nom == "demarrage":
+            return self.son_demarrage_synthe()
+        if nom == "debut_ecoute":
+            return self.ton(880, 70, 0.2)
+        if nom == "fin_ecoute":
+            return self.ton(660, 70, 0.2)
+        return self.ton(500, 60, 0.15) + bytes(int(RATE * 0.06) * 2) + self.ton(400, 80, 0.15)
+
+    @staticmethod
+    def fichier_son(nom):
+        if not os.path.isdir(SONS):
+            return None
+        return next((os.path.join(SONS, f) for f in sorted(os.listdir(SONS))
+                     if os.path.splitext(f)[0] == nom and f.lower().endswith(SONS_EXT)), None)
+
+    async def decoder(self, fichier, duree_max):
+        p = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-i", fichier, "-t", str(duree_max),
+            "-f", "s16le", "-ac", "1", "-ar", str(RATE), "-",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        data, _ = await p.communicate()
+        return data or None
+
+    async def charger_sons(self):
+        for nom in SONS_NOMS:
+            f = self.fichier_son(nom)
+            self.sons_perso[nom] = await self.decoder(f, SONS_DUREE_MAX[nom]) if f else None
+            if f and not self.sons_perso[nom]:
+                print(f"⚠️ Son « {nom} » illisible : {os.path.basename(f)}")
+
+    def son(self, nom):
+        return self.sons_perso.get(nom) or self.son_par_defaut(nom)
+
+    def etat_sons(self):
+        return {"type": "sons", "sons": [
+            {"id": nom, "nom": libelle, "fichier": os.path.basename(self.fichier_son(nom) or "")
+             if self.sons_perso.get(nom) else ""} for nom, libelle in SONS_NOMS.items()]}
+
     async def jouer_son_demarrage(self):
-        fichier = next((os.path.join(SONS, f) for f in sorted(os.listdir(SONS))
-                        if f.startswith("demarrage")), None) if os.path.isdir(SONS) else None
-        if fichier:
-            p = await asyncio.create_subprocess_exec(
-                "ffmpeg", "-nostdin", "-loglevel", "error", "-i", fichier,
-                "-f", "s16le", "-ac", "1", "-ar", str(RATE), "-",
-                stdout=asyncio.subprocess.PIPE)
-            data, _ = await p.communicate()
-            if data:
-                print(f"🎺 Son de démarrage : {os.path.basename(fichier)}")
-                self.effets += data
-                return
-        print("🎺 Son de démarrage synthétique (mets ton fichier dans sons/demarrage.mp3)")
-        self.effets += self.son_demarrage_synthe()
+        perso = bool(self.sons_perso.get("demarrage"))
+        print("🎺 Son de démarrage :", os.path.basename(self.fichier_son("demarrage")) if perso else "synthétique")
+        self.effets += self.son("demarrage")
+
+    async def http_son(self, request):
+        nom = request.match_info["nom"]
+        if nom not in SONS_NOMS:
+            return web.json_response({"erreur": "son inconnu"}, status=404)
+        if request.method == "DELETE":                 # retour au son par défaut
+            ancien = self.fichier_son(nom)
+            if ancien:
+                os.remove(ancien)
+            self.sons_perso[nom] = None
+            print(f"↺ Son « {SONS_NOMS[nom]} » : retour au son par défaut")
+        else:                                          # import d'un fichier
+            data = await request.post()
+            champ = data.get("fichier")
+            if champ is None or not hasattr(champ, "file"):
+                return web.json_response({"erreur": "aucun fichier"}, status=400)
+            ext = os.path.splitext(champ.filename or "")[1].lower()
+            if ext not in SONS_EXT:
+                return web.json_response({"erreur": f"format non géré ({ext or '?'})"}, status=400)
+            os.makedirs(SONS, exist_ok=True)
+            temp = os.path.join(SONS, f".import_{nom}{ext}")
+            with open(temp, "wb") as f:
+                f.write(champ.file.read())
+            pcm = await self.decoder(temp, SONS_DUREE_MAX[nom])
+            if not pcm:
+                os.remove(temp)
+                return web.json_response({"erreur": "fichier audio illisible"}, status=400)
+            ancien = self.fichier_son(nom)
+            if ancien:
+                os.remove(ancien)
+            os.replace(temp, os.path.join(SONS, nom + ext))
+            self.sons_perso[nom] = pcm
+            print(f"🎵 Son « {SONS_NOMS[nom]} » remplacé par {champ.filename}")
+        await self.diffuser(self.etat_sons())
+        return web.json_response({"ok": True})
+
+    async def http_tester_son(self, request):
+        nom = request.match_info["nom"]
+        if nom not in SONS_NOMS:
+            return web.json_response({"erreur": "son inconnu"}, status=404)
+        self.effets += self.son(nom)
+        return web.json_response({"ok": True})
 
     # --- musique ---
     async def jouer_youtube(self, lien):
@@ -1383,6 +1517,7 @@ class Client:
         await ws.send_json({"type": "hp", "on": self.hp_actif})
         await ws.send_json({"type": "volume", "valeur": self.volume})
         await ws.send_json(self.etat_musique())
+        await ws.send_json(self.etat_sons())
         await ws.send_json({"type": "suivi", "on": self.suivi})
         await ws.send_json({"type": "motcle", "on": self.mot_cle_actif and self.mot_cle.ok})
         await ws.send_json({"type": "micro_source", "source": self.source_micro})
@@ -1470,9 +1605,11 @@ class Client:
         self.loop = asyncio.get_running_loop()
 
         # serveur web en premier, pour suivre le calibrage
-        app = web.Application()
+        app = web.Application(client_max_size=10 * 1024 ** 2)      # imports de sons jusqu'à 10 Mo
         app.add_routes([web.get("/", self.page), web.get("/ws", self.ws_handler),
-                        web.get("/stream.mjpg", self.flux_camera)])
+                        web.get("/stream.mjpg", self.flux_camera),
+                        web.post("/son/{nom}", self.http_son), web.delete("/son/{nom}", self.http_son),
+                        web.post("/son/{nom}/tester", self.http_tester_son)])
         runner = web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner, port=PORT_WEB).start()
@@ -1493,6 +1630,7 @@ class Client:
 
         # haut-parleur + son de démarrage
         await self.demarrer_sortie()
+        await self.charger_sons()
         await self.jouer_son_demarrage()
 
         # calibrage du moteur en arrière-plan
