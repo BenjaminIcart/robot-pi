@@ -802,6 +802,7 @@ class Client:
         self.fin_en_attente = False
         self.mot_cle_actif = MOT_CLE_ACTIF
         self.tour = None              # question lancée par le mot-clé
+        self.ecoute_suivante = 0.0    # heure à laquelle C-3PO a demandé à écouter la réponse
         self.bruit_db = -60.0         # bruit ambiant estimé
         from collections import deque
         self.historique_db = deque(maxlen=300)    # 3 s de niveaux micro (hors question)
@@ -845,6 +846,10 @@ class Client:
 
     def maj_etat(self, etat):
         self.etat = etat
+        if etat == "listening" and self.ecoute_suivante:
+            if time.monotonic() - self.ecoute_suivante < 60:   # demande récente : on ouvre le micro
+                asyncio.ensure_future(self.ouvrir_tour_suite())
+            self.ecoute_suivante = 0.0
         self.yeux.regler(etat == "speaking")
         asyncio.ensure_future(self.diffuser(self.etat_yeux()))
         asyncio.ensure_future(self.diffuser({"type": "etat", "etat": etat}))
@@ -1005,6 +1010,8 @@ class Client:
         if on == self.appuye:
             return
         self.appuye = on
+        if on:
+            self.ecoute_suivante = 0.0                 # une écoute est déjà en cours
         if on and self.fin_en_attente:                 # rappuyé pendant le délai de fin : même tour
             self.fin_en_attente = False
             return
@@ -1040,6 +1047,17 @@ class Client:
         if IGNORER_SI_PARLE and self.etat == "speaking":
             return
         print("🗣️ Mot-clé entendu")
+        await self.demarrer_tour()
+
+    async def ouvrir_tour_suite(self):
+        """C-3PO a posé une question : micro ouvert sans mot-clé, juste après sa phrase."""
+        await asyncio.sleep(0.3)
+        if self.appuye or self.tour or not self.agent() or self.etat == "speaking":
+            return
+        print("💬 Micro ouvert pour ta réponse")
+        await self.demarrer_tour()
+
+    async def demarrer_tour(self):
         await self.appuyer(True, auto=True)            # ouvre le micro de l'agent + bip
         t = time.monotonic()
         self.tour = {"debut": t, "parole": 0.0, "dernier_son": t, "voix": False, "fin": None}
@@ -1694,6 +1712,14 @@ class Client:
         @room.local_participant.register_rpc_method("stop_musique")
         async def _rpc_stop(data: rtc.RpcInvocationData) -> str:
             return await self.arreter_musique()
+
+        @room.local_participant.register_rpc_method("ecouter_apres")
+        async def _rpc_ecouter_apres(data: rtc.RpcInvocationData) -> str:
+            self.ecoute_suivante = time.monotonic()
+            if self.etat == "listening" and not self.appuye:   # il a déjà fini de parler
+                self.ecoute_suivante = 0.0
+                asyncio.ensure_future(self.ouvrir_tour_suite())
+            return "ok"
 
         @room.local_participant.register_rpc_method("volume")
         async def _rpc_volume(data: rtc.RpcInvocationData) -> str:

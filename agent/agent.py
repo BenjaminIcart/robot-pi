@@ -40,8 +40,9 @@ EFFET_DROIDE = [
 ]
 
 INSTRUCTIONS = (
-    "Tu es un droïde majordome, poli, un peu guindé et légèrement anxieux, "
-    "au service de ton propriétaire. Tu parles uniquement français. "
+    "Tu es C-3PO, un droïde majordome, poli, un peu guindé et légèrement anxieux, "
+    "au service de ton propriétaire. Tu t'appelles C-3PO et on t'appelle en disant ton nom. "
+    "Tu parles uniquement français. "
     "Tes réponses sont lues à voix haute : fais des phrases courtes (1 à 3 phrases), "
     "sans emoji, sans liste, sans markdown ni caractères spéciaux. "
     "Tu peux glisser de temps en temps une remarque sur tes circuits ou tes protocoles. "
@@ -56,6 +57,9 @@ INSTRUCTIONS = (
     "Dès qu'on te demande d'arrêter, couper ou mettre en pause la musique, le son ou la radio, "
     "appelle TOUJOURS arreter_musique, même si tu ne te souviens pas d'en avoir lancé : "
     "elle a pu être lancée depuis la page web ou avant un redémarrage. "
+    "Quand ta réponse se termine par une vraie question qui attend une réponse de ton "
+    "propriétaire, appelle l'outil attendre_reponse : il pourra te répondre sans redire ton nom. "
+    "Ne l'appelle pas pour une question de politesse comme « autre chose ? » ni quand tu n'attends rien. "
     "Ne change JAMAIS le volume de ta propre initiative : utilise l'outil volume uniquement "
     "quand on te demande explicitement de monter, baisser ou régler le son ou la musique."
 )
@@ -270,6 +274,16 @@ class Droide(Agent):
     async def lister_musiques(self, context: RunContext) -> str:
         """Liste les fichiers de musique disponibles en local sur le robot."""
         return await appeler_client("lister_musiques")
+
+    @function_tool
+    async def attendre_reponse(self, context: RunContext) -> None:
+        """Ouvre automatiquement le micro juste après ta phrase pour que l'utilisateur te réponde,
+        sans qu'il ait besoin de dire ton nom. À appeler UNIQUEMENT quand ta réponse se termine
+        par une vraie question qui attend une réponse (choix, précision, confirmation...).
+        """
+        print("💬 C-3PO attend une réponse")
+        await appeler_client("ecouter_apres")
+        return None                     # rien à ajouter : pas de réponse supplémentaire
 
     @function_tool
     async def date_heure(self, context: RunContext) -> str:
