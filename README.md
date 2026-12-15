@@ -44,7 +44,7 @@ Lancer un script : `python3 robot/robot.py` (l'adresse de la page web s'affiche 
 
 1. Crée un compte gratuit sur [cloud.livekit.io](https://cloud.livekit.io), puis récupère l'URL, l'API key et l'API secret du projet (Settings → Keys).
 2. Mets-les dans `agent/.env.local` (créé par `install.sh` à partir de `.env.example`).
-3. Lance `./agent/lancer.sh` et ouvre l'adresse affichée (port 8090).
+3. Lance `./agent/lancer.sh` et ouvre l'adresse affichée (port 8090, ou **https port 8091** pour pouvoir choisir le micro du PC au lieu de celui du robot : pratique pour déboguer).
 4. Maintiens le bouton (page web ou bouton physique entre la broche 22 et GND), parle, relâche : le droïde répond.
    Ou dis **« C-3PO »** (« cé trois pé o »), attends le bip, pose ta question : il détecte tout seul la fin de ta phrase au silence (réglages `MOT_CLE_*`, `SILENCE_FIN` dans `agent/client.py`). Le volume (général ou musique) se règle aussi à la voix, uniquement sur demande.
 

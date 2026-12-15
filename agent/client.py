@@ -31,6 +31,8 @@ HP          = "plughw:CARD=MAX98357A,DEV=0"
 SALLE       = "robot-pi"
 AGENT_NOM   = "droide"      # doit correspondre à agent_name dans agent.py
 PORT_WEB    = 8090
+PORT_WEB_HTTPS = 8091       # même page en HTTPS : nécessaire pour utiliser le micro du PC
+CERTIFICAT  = (os.path.join(BASE, "..", "talkie", "cert.pem"), os.path.join(BASE, "..", "talkie", "key.pem"))
 GAIN_MICRO  = 6             # dB après compression (monte si l'indicateur micro reste bas)
 COMPRESSION = True          # remonte la voix faible sans remonter le bruit de fond
 GAIN_MATERIEL = "100%"      # gain du micro dans ALSA, réglé au démarrage (None = ne pas toucher)
@@ -439,6 +441,9 @@ PAGE = """<!DOCTYPE html>
   .inter.on { background:#27ae60; }
   .inter::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; transition:left .2s; }
   .inter.on::after { left:23px; }
+  .choix { display:flex; border:1px solid #555; border-radius:8px; overflow:hidden; }
+  .choix button { background:#2a2a2a; color:#ccc; border:0; padding:6px 14px; cursor:pointer; font-size:14px; }
+  .choix button.on { background:#2e86c1; color:#fff; }
   .vu { flex:1; height:10px; background:#333; border-radius:5px; overflow:hidden; }
   #vumic { height:100%; width:0; background:#2ecc71; transition:width .1s; }
   .moteur { width:100%; border-top:1px solid #333; padding-top:14px; display:flex; flex-direction:column; gap:10px; align-items:center; }
@@ -482,6 +487,8 @@ PAGE = """<!DOCTYPE html>
     </div>
     <div class="carte cmd">
       <button id="parler" disabled>Maintenir<br>pour parler</button>
+      <div class="ligne">Micro <div class="choix"><button id="mic_robot" class="on">Robot</button><button id="mic_pc">PC</button></div></div>
+      <div class="petit" id="micmsg" style="text-align:center"></div>
       <div class="ligne">🎙️ <div class="vu"><div id="vumic"></div></div></div>
       <div class="ligne">Mot-clé « """ + MOT_CLE_NOM + """ » <div class="inter" id="motcle"></div></div>
       <div class="ligne">Haut-parleur <div class="inter on" id="hp"></div></div>
@@ -555,13 +562,17 @@ let ws, appuye = false, glisse = false, reglageVol = false, reglageMus = false;
 const envoyer = o => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
 
 function connecter() {
-  ws = new WebSocket("ws://" + location.host + "/ws");
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
   ws.onmessage = e => {
     const d = JSON.parse(e.data);
     if (d.type === "etat") { $("etat").textContent = ETATS[d.etat] || d.etat; $("parler").disabled = d.etat === "absent"; }
     if (d.type === "hp") $("hp").classList.toggle("on", d.on);
     if (d.type === "suivi") $("suivi").classList.toggle("on", d.on);
     if (d.type === "motcle") $("motcle").classList.toggle("on", d.on);
+    if (d.type === "micro_source") {
+      $("mic_robot").classList.toggle("on", d.source === "robot"); $("mic_pc").classList.toggle("on", d.source === "pc");
+      if (d.source === "robot" && micpc) arreterMicPc();
+    }
     if (d.type === "micro") { $("vumic").style.width = d.niveau + "%";
       $("vumic").style.background = d.niveau > 92 ? "#e74c3c" : d.niveau > 35 ? "#2ecc71" : "#7f8c8d"; }
     if (d.type === "volume" && !reglageVol) { $("volume").value = d.valeur; $("vval").textContent = d.valeur + " %"; }
@@ -638,6 +649,36 @@ $("hp").onclick = () => envoyer({ type:"hp", on: !$("hp").classList.contains("on
 $("volume").oninput = () => { reglageVol = true; $("vval").textContent = $("volume").value + " %";
   envoyer({ type:"volume", valeur: +$("volume").value }); };
 $("volume").onchange = () => { reglageVol = false; };
+// --- micro du PC (debug) ---
+let micpc = null;
+function arreterMicPc() {
+  if (!micpc) return;
+  micpc.stream.getTracks().forEach(t => t.stop()); micpc.ctx.close(); micpc = null;
+}
+async function micPc() {
+  $("micmsg").textContent = "";
+  if (!window.isSecureContext) {
+    $("micmsg").innerHTML = `Le navigateur exige HTTPS : <a style="color:#5dade2" href="https://${location.hostname}:""" + str(PORT_WEB_HTTPS) + """">ouvrir en HTTPS</a>`;
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const ctx = new AudioContext();
+    const src = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(2048, 1, 1);
+    src.connect(proc); proc.connect(ctx.destination);
+    proc.onaudioprocess = e => {
+      const inp = e.inputBuffer.getChannelData(0), out = new Int16Array(inp.length);
+      for (let i = 0; i < inp.length; i++) out[i] = Math.max(-1, Math.min(1, inp[i])) * 32767;
+      e.outputBuffer.getChannelData(0).fill(0);
+      if (ws && ws.readyState === 1) ws.send(out.buffer);
+    };
+    micpc = { stream, ctx };
+    envoyer({ type:"micro_source", source:"pc", rate: ctx.sampleRate });
+  } catch (err) { $("micmsg").textContent = "Micro du PC refusé : " + err.message; }
+}
+$("mic_pc").onclick = () => { if (!micpc) micPc(); };
+$("mic_robot").onclick = () => { arreterMicPc(); $("micmsg").textContent = ""; envoyer({ type:"micro_source", source:"robot" }); };
 $("motcle").onclick = () => envoyer({ type:"motcle", on: !$("motcle").classList.contains("on") });
 $("suivi").onclick = () => envoyer({ type:"suivi", on: !$("suivi").classList.contains("on") });
 function jouer() {
@@ -690,6 +731,8 @@ class Client:
         self.bruit_db = -60.0         # bruit ambiant estimé
         from collections import deque
         self.historique_db = deque(maxlen=300)    # 3 s de niveaux micro (hors question)
+        self.source_micro = "robot"   # "robot" ou "pc" (micro du navigateur, pour le debug)
+        self.pc_buf, self.pc_rate, self.ws_micro_pc = bytearray(), RATE, None
         self.hp_actif = True
         reglages = self.charger_reglages()
         self.volume = reglages.get("volume", 100)
@@ -989,6 +1032,16 @@ class Client:
         print(f"🔈 Volume {cible} : {actuel} → {nouveau} % (demandé à la voix)")
         return f"Volume général : {self.volume} %, volume musique : {self.volume_musique} %."
 
+    def recevoir_micro_pc(self, octets):
+        x = np.frombuffer(octets, np.int16)
+        if self.pc_rate != RATE and len(x):            # rééchantillonnage vers 48 kHz
+            n = int(round(len(x) * RATE / self.pc_rate))
+            x = np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.int16)
+        self.pc_buf += x.tobytes()
+        limite = RATE * 2 // 2                         # 0,5 s max de retard
+        if len(self.pc_buf) > limite:
+            del self.pc_buf[:len(self.pc_buf) - limite]
+
     # --- micro du Pi -> salle ---
     async def regler_gain_materiel(self):
         if not GAIN_MATERIEL:
@@ -1018,7 +1071,9 @@ class Client:
         somme, compte = 0.0, 0
         try:
             while True:
-                data = await proc.stdout.readexactly(FRAME * 2)
+                data = await proc.stdout.readexactly(FRAME * 2)   # cadence = micro du robot
+                if self.source_micro == "pc":
+                    data = self._prendre(self.pc_buf, FRAME * 2) or bytes(FRAME * 2)
                 await source.capture_frame(rtc.AudioFrame(data, RATE, 1, FRAME))
                 x = np.frombuffer(data, np.int16).astype(np.float32)
                 p = float((x * x).mean())
@@ -1272,6 +1327,7 @@ class Client:
         await ws.send_json(self.etat_musique())
         await ws.send_json({"type": "suivi", "on": self.suivi})
         await ws.send_json({"type": "motcle", "on": self.mot_cle_actif and self.mot_cle.ok})
+        await ws.send_json({"type": "micro_source", "source": self.source_micro})
         await ws.send_json(self.etat_moteur())
         await ws.send_json(self.etat_yeux())
         await ws.send_json(self.etat_aimants())
@@ -1281,6 +1337,10 @@ class Client:
             await ws.send_json(self.redemarrage)
         try:
             async for msg in ws:
+                if msg.type == web.WSMsgType.BINARY:
+                    if self.source_micro == "pc" and ws is self.ws_micro_pc:
+                        self.recevoir_micro_pc(msg.data)
+                    continue
                 if msg.type != web.WSMsgType.TEXT:
                     continue
                 try:
@@ -1317,6 +1377,16 @@ class Client:
                 elif d.get("type") == "yeux":
                     self.yeux.tester(bool(d.get("test")))
                     await self.diffuser(self.etat_yeux())
+                elif d.get("type") == "micro_source":
+                    if d.get("source") == "pc":
+                        self.source_micro, self.ws_micro_pc = "pc", ws
+                        self.pc_rate = int(d.get("rate") or RATE)
+                    else:
+                        self.source_micro, self.ws_micro_pc = "robot", None
+                    self.pc_buf.clear()
+                    self.historique_db.clear()
+                    print(f"🎙️ Micro utilisé : {'PC (navigateur)' if self.source_micro == 'pc' else 'robot'}")
+                    await self.diffuser({"type": "micro_source", "source": self.source_micro})
                 elif d.get("type") == "motcle":
                     self.mot_cle_actif = bool(d.get("on")) and self.mot_cle.ok
                     self.mot_cle.vider()
@@ -1330,6 +1400,10 @@ class Client:
                     asyncio.ensure_future(self.commande_moteur(d.get("action"), d.get("valeur")))
         finally:
             self.sockets.discard(ws)
+            if ws is self.ws_micro_pc:                 # la page du PC est fermée : retour au robot
+                self.source_micro, self.ws_micro_pc = "robot", None
+                print("🎙️ Micro utilisé : robot (page du PC fermée)")
+                await self.diffuser({"type": "micro_source", "source": "robot"})
             if self.appuye:
                 await self.appuyer(False)
         return ws
@@ -1345,6 +1419,12 @@ class Client:
         await runner.setup()
         await web.TCPSite(runner, port=PORT_WEB).start()
         print(f"🌐 Ouvre http://{ip_locale()}:{PORT_WEB}")
+        if all(os.path.exists(f) for f in CERTIFICAT):
+            import ssl
+            ctx_ssl = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            ctx_ssl.load_cert_chain(*CERTIFICAT)
+            await web.TCPSite(runner, port=PORT_WEB_HTTPS, ssl_context=ctx_ssl).start()
+            print(f"🔒 Avec le micro du PC : https://{ip_locale()}:{PORT_WEB_HTTPS}")
 
         # diagnostic du dernier redémarrage (avant d'écrire le nouveau signe de vie)
         self.redemarrage = await asyncio.to_thread(infos_redemarrage)
