@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 from livekit import rtc
 from livekit.agents import (
     Agent, AgentServer, AgentSession, JobContext, ModelSettings, RunContext,
-    TurnHandlingOptions, cli, function_tool, inference,
+    TurnHandlingOptions, cli, function_tool, get_job_context, inference,
 )
 from livekit.agents.utils.audio import AudioByteStream
 
@@ -44,8 +44,24 @@ INSTRUCTIONS = (
     "Tu as accès à internet grâce à tes outils : pour l'actualité, les infos récentes, "
     "les prix, les résultats sportifs ou tout ce que tu ne sais pas avec certitude, "
     "utilise la recherche web ; pour la météo, l'outil météo ; pour la date ou l'heure, "
-    "l'outil date_heure. Résume les résultats en une ou deux phrases, sans lire les adresses web."
+    "l'outil date_heure. Résume les résultats en une ou deux phrases, sans lire les adresses web. "
+    "Tu peux aussi mettre de la musique sur ton haut-parleur avec l'outil jouer_musique : "
+    "fichiers de ton propriétaire ou radios internet (nom de radio, genre comme jazz, rock, lofi, "
+    "classique, ou ambiance). Annonce brièvement ce que tu lances. Pour couper, arreter_musique."
 )
+
+SALUTATION = True       # le droïde annonce son réveil quand il rejoint la salle
+CLIENT_ID  = "robot-pi"  # identité du client du Pi dans la salle
+
+
+async def appeler_client(methode, payload=""):
+    """Envoie une commande au client du Pi (qui gère le haut-parleur)."""
+    room = get_job_context().room
+    try:
+        return await room.local_participant.perform_rpc(
+            destination_identity=CLIENT_ID, method=methode, payload=payload, response_timeout=15)
+    except Exception as e:
+        return f"Le haut-parleur ne répond pas ({e})."
 
 FUSEAU = ZoneInfo("Europe/Paris")
 UA = {"User-Agent": "robot-pi/1.0 (droide majordome)"}
@@ -196,6 +212,30 @@ class Droide(Agent):
         except Exception as e:
             return f"Service météo inaccessible ({e})."
 
+    # ---------- Musique (jouée par le client du Pi) ----------
+    @function_tool
+    async def jouer_musique(self, context: RunContext, recherche: str) -> str:
+        """Lance de la musique sur le haut-parleur du robot : un fichier de la bibliothèque locale
+        ou une radio internet.
+
+        Args:
+            recherche: Titre ou artiste d'un fichier local, nom d'une radio (ex. "FIP", "Nova"),
+                ou genre/ambiance en un ou deux mots (ex. "jazz", "lofi", "rock", "classique").
+                "aléatoire" pour un fichier local au hasard.
+        """
+        print(f"🎵 Musique : {recherche}")
+        return await appeler_client("jouer", recherche)
+
+    @function_tool
+    async def arreter_musique(self, context: RunContext) -> str:
+        """Arrête la musique en cours."""
+        return await appeler_client("stop_musique")
+
+    @function_tool
+    async def lister_musiques(self, context: RunContext) -> str:
+        """Liste les fichiers de musique disponibles en local sur le robot."""
+        return await appeler_client("lister_musiques")
+
     @function_tool
     async def date_heure(self, context: RunContext) -> str:
         """Donne la date et l'heure actuelles en France."""
@@ -230,6 +270,9 @@ async def entrypoint(ctx: JobContext) -> None:
 
     await session.start(agent=Droide(), room=ctx.room)
     session.input.set_audio_enabled(False)      # n'écoute que quand on appuie
+    if SALUTATION:
+        session.generate_reply(instructions="Annonce en une courte phrase que tes circuits viennent "
+                                            "de s'activer et que tu es à son service.")
 
     @ctx.room.local_participant.register_rpc_method("start_turn")
     async def start_turn(data: rtc.RpcInvocationData) -> str:

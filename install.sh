@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 echo "=== Paquets système ==="
 sudo apt update
 sudo apt install -y python3-gpiozero python3-lgpio python3-serial python3-picamera2 \
-  python3-aiohttp python3-opencv opencv-data sox libsox-fmt-alsa libsox-fmt-mp3 mpg123 unzip wget openssl
+  python3-aiohttp python3-opencv opencv-data ffmpeg sox libsox-fmt-alsa libsox-fmt-mp3 mpg123 unzip wget openssl
 
 echo "=== Paquets Python ==="
 pip install vosk piper-tts "livekit-agents~=1.9" livekit-api python-dotenv ddgs --break-system-packages
@@ -53,6 +53,11 @@ if [ "$(stat -c %s "$f" 2>/dev/null || echo 0)" -lt 100000 ]; then
   rm -f "$f"
   echo "⚠️ modèle de visages incomplet, supprimé : relance install.sh (sinon détection Haar, moins précise)"
 fi
+
+echo "=== Dossiers musique et sons ==="
+mkdir -p musique sons
+[ -f sons/demarrage.mp3 ] || [ -f sons/demarrage.wav ] || \
+  echo "ℹ️ Mets ton son de démarrage dans sons/demarrage.mp3 (sinon son synthétique) et tes musiques dans musique/"
 
 echo "=== Certificat HTTPS pour le talkie ==="
 if [ ! -f talkie/cert.pem ]; then

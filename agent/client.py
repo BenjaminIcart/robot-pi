@@ -22,6 +22,7 @@ from livekit import api, rtc
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(BASE, "..", "moteur"))
 from moteur import Moteur, LIMITE_DEG   # noqa: E402
+import musique                          # noqa: E402
 
 load_dotenv(os.path.join(BASE, ".env.local"))
 
@@ -41,6 +42,9 @@ CAM_FLIP_V  = 1             # retournement vertical (0/1) ; les deux à 1 = rota
 PAS_BOUTON  = 15            # degrés par appui sur ◀ / ▶
 VOLUME_MAX  = 150           # % (au-delà de 100 %, la voix peut saturer)
 FICHIER_REGLAGES = os.path.join(BASE, "reglages.json")
+SONS        = os.path.join(BASE, "..", "sons")   # mets ton son de démarrage ici : sons/demarrage.mp3
+BIP_PTT     = True          # petit bip quand on appuie / relâche pour parler
+DUCKING     = 0.2           # volume de la musique pendant que le robot parle ou écoute
 
 # --- Détection et suivi des visages ---
 DETECT_RES      = (320, 240)  # image basse résolution utilisée pour la détection
@@ -336,6 +340,17 @@ PAGE = """<!DOCTYPE html>
       <div><span class="voyant" id="v_avant"></span>Avant <span class="petit" id="vu_avant"></span></div>
       <div><span class="voyant" id="v_arriere"></span>Arrière <span class="petit" id="vu_arriere"></span></div>
     </div>
+    <div class="tuile"><h3>Musique</h3>
+      <div>🎵 <b id="mu_titre">rien</b></div>
+      <div style="display:flex;gap:6px;margin:6px 0">
+        <input id="mu_q" list="mu_liste" placeholder="radio, genre, fichier..." style="flex:1;min-width:0;padding:7px;border-radius:6px;border:1px solid #555;background:#1a1a1a;color:#eee">
+        <datalist id="mu_liste"></datalist>
+        <button class="b" id="mu_jouer" style="padding:6px 10px">▶</button>
+        <button class="b" id="mu_stop" style="padding:6px 10px">■</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px">Volume <input type="range" id="mu_vol" min="0" max="100" step="5" style="flex:1"></div>
+      <div class="petit" id="mu_msg"></div>
+    </div>
     <div class="tuile"><h3>Yeux</h3>
       <div class="yeux"><div class="oeil" id="o_g"></div><div class="oeil d" id="o_d"></div></div>
       <button class="b" id="testyeux">Tester les yeux</button>
@@ -362,7 +377,7 @@ PAGE = """<!DOCTYPE html>
 const $ = id => document.getElementById(id);
 const ETATS = { absent:"Robot absent (agent.py lancé ?)", initializing:"Démarrage...",
   listening:"Prêt", thinking:"🤔 Réfléchit...", speaking:"🔊 Parle...", ecoute:"🎙️ Je t'écoute..." };
-let ws, appuye = false, glisse = false, reglageVol = false;
+let ws, appuye = false, glisse = false, reglageVol = false, reglageMus = false;
 const envoyer = o => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
 
 function connecter() {
@@ -381,6 +396,12 @@ function connecter() {
       $("nbv").textContent = d.boites.length ? d.boites.length + " visage" + (d.boites.length > 1 ? "s" : "") : "";
       $("c_vis").textContent = d.boites.length;
     }
+    if (d.type === "musique") {
+      $("mu_titre").textContent = d.titre || "rien";
+      if (!reglageMus) $("mu_vol").value = d.volume;
+      $("mu_liste").innerHTML = d.fichiers.map(f => `<option value="${f.replace(/"/g, "&quot;")}">`).join("");
+    }
+    if (d.type === "musique_msg") $("mu_msg").textContent = d.msg;
     if (d.type === "aimants") {
       $("v_avant").classList.toggle("on", d.avant); $("v_arriere").classList.toggle("on", d.arriere);
       const deg = a => a === null || a === undefined ? "" : "(vu à " + (a > 0 ? "+" : "") + a + "°)";
@@ -430,6 +451,18 @@ $("volume").oninput = () => { reglageVol = true; $("vval").textContent = $("volu
   envoyer({ type:"volume", valeur: +$("volume").value }); };
 $("volume").onchange = () => { reglageVol = false; };
 $("suivi").onclick = () => envoyer({ type:"suivi", on: !$("suivi").classList.contains("on") });
+function jouer() {
+  const q = $("mu_q").value.trim();
+  if (!q) { $("mu_msg").textContent = "Écris une radio, un genre ou un nom de fichier"; return; }
+  $("mu_msg").textContent = "Recherche...";
+  envoyer({ type:"musique", action:"jouer", recherche:q });
+}
+$("mu_jouer").onclick = jouer;
+$("mu_q").onkeydown = e => { if (e.key === "Enter") jouer(); };
+$("mu_q").oninput = () => { $("mu_msg").textContent = ""; };
+$("mu_stop").onclick = () => { $("mu_msg").textContent = ""; envoyer({ type:"musique", action:"stop" }); };
+$("mu_vol").oninput = () => { reglageMus = true; envoyer({ type:"musique", action:"volume", valeur:+$("mu_vol").value }); };
+$("mu_vol").onchange = () => { reglageMus = false; };
 $("testyeux").onclick = () => envoyer({ type:"yeux", test: !$("testyeux").dataset.test });
 document.querySelectorAll(".m").forEach(bt => bt.onclick = () => envoyer({ type:"moteur", action: bt.dataset.a }));
 $("curseur").oninput = () => { glisse = true; $("angle").textContent = $("curseur").value + "°"; };
@@ -461,7 +494,12 @@ class Client:
         self.etat = "absent"
         self.appuye = False
         self.hp_actif = True
-        self.volume = self.charger_reglages().get("volume", 100)
+        reglages = self.charger_reglages()
+        self.volume = reglages.get("volume", 100)
+        self.volume_musique = reglages.get("volume_musique", 60)
+        self.titre_musique = None
+        self.voix, self.mus, self.effets = bytearray(), bytearray(), bytearray()
+        self.mus_proc, self.mus_tache = None, None
         self.dernier_appel = 0.0
         self.moteur_msg = ""
 
@@ -477,7 +515,7 @@ class Client:
     def enregistrer_reglages(self):
         try:
             with open(FICHIER_REGLAGES, "w") as f:
-                json.dump({"volume": self.volume}, f)
+                json.dump({"volume": self.volume, "volume_musique": self.volume_musique}, f)
         except Exception as e:
             print("⚠️ Réglages non enregistrés :", e)
 
@@ -642,6 +680,8 @@ class Client:
         if on == self.appuye:
             return
         self.appuye = on
+        if BIP_PTT:
+            self.effets += self.ton(880, 70, 0.2) if on else self.ton(660, 70, 0.2)
         a = self.agent()
         if not a:
             print("⚠️ Pas encore d'agent dans la salle (il arrive, ou agent.py n'est pas lancé)")
@@ -673,27 +713,145 @@ class Client:
         finally:
             proc.kill()
 
-    # --- voix de l'agent -> haut-parleur ---
-    async def haut_parleur(self, piste):
-        proc = await asyncio.create_subprocess_exec(
-            "aplay", "-q", "-D", HP, "-f", "S16_LE", "-r", str(RATE), "-c", "1",
-            "-t", "raw", "--buffer-time=100000",
-            stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    # --- sortie audio : mixeur voix + musique + effets -> haut-parleur ---
+    async def demarrer_sortie(self):
+        asyncio.ensure_future(self.boucle_sortie())
+
+    @staticmethod
+    def _prendre(buf, n):
+        if not buf:
+            return None
+        morceau = bytes(buf[:n])
+        del buf[:n]
+        return morceau + bytes(n - len(morceau))
+
+    async def boucle_sortie(self):
+        n = FRAME * 2                                  # 10 ms en octets
+        while True:
+            proc = await asyncio.create_subprocess_exec(
+                "aplay", "-q", "-D", HP, "-f", "S16_LE", "-r", str(RATE), "-c", "1",
+                "-t", "raw", "--buffer-time=100000",
+                stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            try:                                       # petits tampons = peu de retard
+                import fcntl
+                fcntl.fcntl(proc.stdin.transport.get_extra_info("pipe").fileno(), 1031, 4096)
+            except Exception:
+                pass
+            proc.stdin.transport.set_write_buffer_limits(high=n * 4)
+            print("🔊 Haut-parleur prêt")
+            try:
+                while True:
+                    v = self._prendre(self.voix, n)
+                    m = self._prendre(self.mus, n)
+                    e = self._prendre(self.effets, n)
+                    vol = self.volume / 100 if self.hp_actif else 0
+                    if (v is None and m is None and e is None) or vol == 0:
+                        data = bytes(n)
+                    else:
+                        mix = np.zeros(FRAME, np.float32)
+                        if v is not None:
+                            mix += np.frombuffer(v, np.int16)
+                        if m is not None:
+                            duck = DUCKING if (self.etat == "speaking" or self.appuye) else 1.0
+                            mix += np.frombuffer(m, np.int16) * (self.volume_musique / 100 * duck)
+                        if e is not None:
+                            mix += np.frombuffer(e, np.int16)
+                        data = np.clip(mix * vol, -32768, 32767).astype(np.int16).tobytes()
+                    proc.stdin.write(data)
+                    await proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                print("⚠️ aplay s'est arrêté, redémarrage...")
+                await asyncio.sleep(1)
+            finally:
+                proc.kill()
+
+    async def recevoir_voix(self, piste):
         print("🔊 Voix de l'agent branchée sur le haut-parleur")
+        limite = RATE * 2 * 3 // 10                    # 0,3 s max de retard
+        async for ev in rtc.AudioStream(piste, sample_rate=RATE, num_channels=1):
+            self.voix += bytes(ev.frame.data)
+            if len(self.voix) > limite:
+                del self.voix[:len(self.voix) - limite]
+
+    # --- effets sonores ---
+    @staticmethod
+    def ton(freq, ms, vol=0.3, freq_fin=None):
+        t = np.arange(int(RATE * ms / 1000)) / RATE
+        f = np.linspace(freq, freq_fin or freq, len(t))
+        env = np.minimum(1, np.minimum(np.arange(len(t)), len(t) - np.arange(len(t))) / (RATE * 0.005))
+        return (np.sin(2 * np.pi * np.cumsum(f) / RATE) * env * vol * 32767).astype(np.int16).tobytes()
+
+    def son_demarrage_synthe(self):
+        s = bytes(int(RATE * 0.05) * 2)
+        sons = [self.ton(300, 180, 0.25, 900), s, self.ton(1200, 60), s, self.ton(1500, 60), s,
+                self.ton(900, 90), self.ton(1800, 140, 0.25, 1400)]
+        return b"".join(sons)
+
+    async def jouer_son_demarrage(self):
+        fichier = next((os.path.join(SONS, f) for f in sorted(os.listdir(SONS))
+                        if f.startswith("demarrage")), None) if os.path.isdir(SONS) else None
+        if fichier:
+            p = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-nostdin", "-loglevel", "error", "-i", fichier,
+                "-f", "s16le", "-ac", "1", "-ar", str(RATE), "-",
+                stdout=asyncio.subprocess.PIPE)
+            data, _ = await p.communicate()
+            if data:
+                print(f"🎺 Son de démarrage : {os.path.basename(fichier)}")
+                self.effets += data
+                return
+        print("🎺 Son de démarrage synthétique (mets ton fichier dans sons/demarrage.mp3)")
+        self.effets += self.son_demarrage_synthe()
+
+    # --- musique ---
+    async def jouer_musique(self, recherche):
+        res = await musique.trouver(recherche)
+        if not res:
+            return f"Je n'ai rien trouvé pour « {recherche} »."
+        source, titre = res
+        await self.arreter_musique(annoncer=False)
+        reseau = ["-reconnect", "1", "-reconnect_streamed", "1"] if source.startswith("http") else []
+        self.mus_proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-loglevel", "error", *reseau, "-i", source,
+            "-f", "s16le", "-ac", "1", "-ar", str(RATE), "-",
+            stdout=asyncio.subprocess.PIPE)
+        self.titre_musique = titre
+        self.mus_tache = asyncio.ensure_future(self._lire_musique(self.mus_proc))
+        print(f"🎵 Lecture : {titre}")
+        await self.diffuser(self.etat_musique())
+        return f"Lecture lancée : {titre}."
+
+    async def _lire_musique(self, proc):
+        seconde = RATE * 2
         try:
-            async for ev in rtc.AudioStream(piste, sample_rate=RATE, num_channels=1):
-                data = bytes(ev.frame.data)
-                if not self.hp_actif or self.volume == 0:
-                    data = bytes(len(data))                                     # silence
-                elif self.volume != 100:
-                    ech = np.frombuffer(data, np.int16).astype(np.float32) * (self.volume / 100)
-                    data = np.clip(ech, -32768, 32767).astype(np.int16).tobytes()
-                proc.stdin.write(data)
-                await proc.stdin.drain()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        finally:
-            proc.kill()
+            while True:
+                while len(self.mus) > seconde:
+                    await asyncio.sleep(0.05)
+                data = await proc.stdout.read(8192)
+                if not data:
+                    break
+                self.mus += data
+        except asyncio.CancelledError:
+            return
+        if proc is self.mus_proc:                      # fin naturelle du morceau
+            self.titre_musique, self.mus_proc = None, None
+            await self.diffuser(self.etat_musique())
+
+    async def arreter_musique(self, annoncer=True):
+        if self.mus_tache:
+            self.mus_tache.cancel()
+        if self.mus_proc and self.mus_proc.returncode is None:
+            self.mus_proc.kill()
+        self.mus_proc, self.mus_tache, self.titre_musique = None, None, None
+        self.mus.clear()
+        if annoncer:
+            print("⏹️ Musique arrêtée")
+            await self.diffuser(self.etat_musique())
+        return "Musique arrêtée."
+
+    def etat_musique(self):
+        return {"type": "musique", "titre": self.titre_musique, "volume": self.volume_musique,
+                "fichiers": [musique.titre_fichier(f) for f in musique.fichiers()][:50]}
 
     # --- serveur web ---
     async def page(self, request):
@@ -724,6 +882,7 @@ class Client:
         await ws.send_json({"type": "etat", "etat": self.etat})
         await ws.send_json({"type": "hp", "on": self.hp_actif})
         await ws.send_json({"type": "volume", "valeur": self.volume})
+        await ws.send_json(self.etat_musique())
         await ws.send_json({"type": "suivi", "on": self.suivi})
         await ws.send_json(self.etat_moteur())
         await ws.send_json(self.etat_yeux())
@@ -751,6 +910,20 @@ class Client:
                         continue
                     self.enregistrer_reglages()
                     await self.diffuser({"type": "volume", "valeur": self.volume})
+                elif d.get("type") == "musique":
+                    action = d.get("action")
+                    if action == "jouer" and str(d.get("recherche", "")).strip():
+                        r = await self.jouer_musique(str(d["recherche"]))
+                        await self.diffuser({"type": "musique_msg", "msg": r})
+                    elif action == "stop":
+                        await self.arreter_musique()
+                    elif action == "volume":
+                        try:
+                            self.volume_musique = max(0, min(100, int(d.get("valeur"))))
+                        except (TypeError, ValueError):
+                            continue
+                        self.enregistrer_reglages()
+                        await self.diffuser(self.etat_musique())
                 elif d.get("type") == "yeux":
                     self.yeux.tester(bool(d.get("test")))
                     await self.diffuser(self.etat_yeux())
@@ -778,6 +951,10 @@ class Client:
         await web.TCPSite(runner, port=PORT_WEB).start()
         print(f"🌐 Ouvre http://{ip_locale()}:{PORT_WEB}")
 
+        # haut-parleur + son de démarrage
+        await self.demarrer_sortie()
+        await self.jouer_son_demarrage()
+
         # calibrage du moteur en arrière-plan
         asyncio.ensure_future(self.calibrer())
         asyncio.ensure_future(self.surveiller())
@@ -788,7 +965,7 @@ class Client:
         @room.on("track_subscribed")
         def _piste(track, publication, participant):
             if track.kind == rtc.TrackKind.KIND_AUDIO and participant.kind == rtc.ParticipantKind.PARTICIPANT_KIND_AGENT:
-                asyncio.ensure_future(self.haut_parleur(track))
+                asyncio.ensure_future(self.recevoir_voix(track))
 
         @room.on("participant_attributes_changed")
         def _attr(changed, participant):
@@ -821,6 +998,20 @@ class Client:
                  .to_jwt())
         await room.connect(os.environ["LIVEKIT_URL"], jeton)
         print(f"✅ Connecté à la salle « {SALLE} »")
+
+        # commandes de l'agent (outils musique)
+        @room.local_participant.register_rpc_method("jouer")
+        async def _rpc_jouer(data: rtc.RpcInvocationData) -> str:
+            return await self.jouer_musique(data.payload)
+
+        @room.local_participant.register_rpc_method("stop_musique")
+        async def _rpc_stop(data: rtc.RpcInvocationData) -> str:
+            return await self.arreter_musique()
+
+        @room.local_participant.register_rpc_method("lister_musiques")
+        async def _rpc_lister(data: rtc.RpcInvocationData) -> str:
+            noms = [musique.titre_fichier(f) for f in musique.fichiers()]
+            return ", ".join(noms[:40]) if noms else "Aucun fichier dans le dossier musique."
         if self.agent():
             self.maj_etat(self.agent().attributes.get("lk.agent.state", "listening"))
         asyncio.ensure_future(self.surveiller_agent())

@@ -19,3 +19,7 @@ talkie/*.pem
 
 # Réglages locaux (volume...)
 agent/reglages.json
+
+# Fichiers audio personnels
+musique/
+sons/demarrage.*
