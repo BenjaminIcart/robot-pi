@@ -43,7 +43,7 @@ DETECT_RES      = (320, 240)  # image basse résolution utilisée pour la détec
 DETECT_HZ       = 8           # détections par seconde
 CAM_FOV_H       = 62          # champ de vision horizontal de la caméra (°) : v2 ≈ 62, v3 ≈ 66
 SUIVI_DEMARRAGE = True        # suivi actif au lancement
-SUIVI_SENS      = 1           # -1 si la tête part du mauvais côté
+SUIVI_SENS      = -1          # inverse (1 ou -1) si la tête part du mauvais côté
 SUIVI_GAIN      = 0.7         # fraction de l'écart corrigée à chaque fois (<1 = plus doux)
 ZONE_MORTE      = 4           # écart (°) en dessous duquel on ne bouge pas
 RETOUR_CENTRE_S = 8           # retour au centre après N s sans visage (0 = jamais)
