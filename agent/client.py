@@ -10,7 +10,7 @@ Au démarrage, le moteur se calibre tout seul sur les aimants.
 
 Lancement :  ./agent/lancer.sh
 """
-import asyncio, io, json, math, os, socket, sys, threading, time
+import asyncio, io, json, math, os, re, socket, sys, threading, time
 
 import numpy as np
 
@@ -45,6 +45,7 @@ FICHIER_REGLAGES = os.path.join(BASE, "reglages.json")
 SONS        = os.path.join(BASE, "..", "sons")   # mets ton son de démarrage ici : sons/demarrage.mp3
 BIP_PTT     = True          # petit bip quand on appuie / relâche pour parler
 DUCKING     = 0.2           # volume de la musique pendant que le robot parle ou écoute
+LIEN_YOUTUBE = re.compile(r"https?://(www\.|m\.|music\.)?(youtube\.com|youtu\.be)/\S+")
 
 # --- Détection et suivi des visages ---
 DETECT_RES      = (320, 240)  # image basse résolution utilisée pour la détection
@@ -343,7 +344,7 @@ PAGE = """<!DOCTYPE html>
     <div class="tuile"><h3>Musique</h3>
       <div>🎵 <b id="mu_titre">rien</b></div>
       <div style="display:flex;gap:6px;margin:6px 0">
-        <input id="mu_q" list="mu_liste" placeholder="radio, genre, fichier..." style="flex:1;min-width:0;padding:7px;border-radius:6px;border:1px solid #555;background:#1a1a1a;color:#eee">
+        <input id="mu_q" list="mu_liste" placeholder="radio, genre, fichier ou lien YouTube" style="flex:1;min-width:0;padding:7px;border-radius:6px;border:1px solid #555;background:#1a1a1a;color:#eee">
         <datalist id="mu_liste"></datalist>
         <button class="b" id="mu_jouer" style="padding:6px 10px">▶</button>
         <button class="b" id="mu_stop" style="padding:6px 10px">■</button>
@@ -500,6 +501,7 @@ class Client:
         self.titre_musique = None
         self.voix, self.mus, self.effets = bytearray(), bytearray(), bytearray()
         self.mus_proc, self.mus_tache = None, None
+        self.mus_annexes = []
         self.dernier_appel = 0.0
         self.moteur_msg = ""
 
@@ -804,7 +806,54 @@ class Client:
         self.effets += self.son_demarrage_synthe()
 
     # --- musique ---
+    async def jouer_youtube(self, lien):
+        """Lecture d'un lien YouTube : yt-dlp (audio seul) -> ffmpeg, sans fichier intermédiaire."""
+        await self.arreter_musique(annoncer=False)
+        lecture, ecriture = os.pipe()
+        yt = await asyncio.create_subprocess_exec(
+            "yt-dlp", "-q", "--no-warnings", "--no-playlist", "-f", "bestaudio/best", "-o", "-", lien,
+            stdout=ecriture, stderr=asyncio.subprocess.PIPE)
+        self.mus_proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-i", "pipe:0",
+            "-f", "s16le", "-ac", "1", "-ar", str(RATE), "-",
+            stdin=lecture, stdout=asyncio.subprocess.PIPE)
+        os.close(lecture)
+        os.close(ecriture)
+        self.mus_annexes = [yt]
+        self.titre_musique = "YouTube (chargement...)"
+        self.mus_tache = asyncio.ensure_future(self._lire_musique(self.mus_proc))
+        asyncio.ensure_future(self._titre_youtube(lien, self.mus_proc))
+        asyncio.ensure_future(self._erreurs_youtube(yt, self.mus_proc))
+        print(f"▶️ YouTube : {lien}")
+        await self.diffuser(self.etat_musique())
+        return "Lecture YouTube lancée."
+
+    async def _titre_youtube(self, lien, proc):
+        try:
+            p = await asyncio.create_subprocess_exec(
+                "yt-dlp", "-q", "--no-warnings", "--no-playlist", "--skip-download", "--print", "title", lien,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            out, _ = await asyncio.wait_for(p.communicate(), 30)
+            titre = out.decode(errors="ignore").strip().splitlines()
+            if titre and proc is self.mus_proc:
+                self.titre_musique = "YouTube : " + titre[0]
+                print(f"🎵 {self.titre_musique}")
+                await self.diffuser(self.etat_musique())
+        except Exception:
+            pass
+
+    async def _erreurs_youtube(self, yt, proc):
+        _, err = await yt.communicate()
+        if yt.returncode not in (0, None) and proc is self.mus_proc and not self.mus:
+            msg = err.decode(errors="ignore").strip().splitlines()
+            print("⚠️ yt-dlp :", msg[-1] if msg else yt.returncode)
+            await self.diffuser({"type": "musique_msg",
+                                 "msg": "YouTube a refusé la lecture (essaie : pip install -U yt-dlp --break-system-packages)"})
+
     async def jouer_musique(self, recherche):
+        lien = LIEN_YOUTUBE.search(recherche)
+        if lien:
+            return await self.jouer_youtube(lien.group(0))
         res = await musique.trouver(recherche)
         if not res:
             return f"Je n'ai rien trouvé pour « {recherche} »."
@@ -838,6 +887,10 @@ class Client:
             await self.diffuser(self.etat_musique())
 
     async def arreter_musique(self, annoncer=True):
+        for p in self.mus_annexes:
+            if p.returncode is None:
+                p.kill()
+        self.mus_annexes = []
         if self.mus_tache:
             self.mus_tache.cancel()
         if self.mus_proc and self.mus_proc.returncode is None:

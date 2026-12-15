@@ -10,6 +10,7 @@ sudo apt install -y python3-gpiozero python3-lgpio python3-serial python3-picame
 
 echo "=== Paquets Python ==="
 pip install vosk piper-tts "livekit-agents~=1.9" livekit-api python-dotenv ddgs --break-system-packages
+pip install -U yt-dlp --break-system-packages     # YouTube change souvent : garder yt-dlp à jour
 
 if [ ! -f agent/.env.local ]; then
   cp agent/.env.example agent/.env.local
