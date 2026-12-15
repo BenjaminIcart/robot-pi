@@ -61,6 +61,8 @@ class Yeux:
         for y in YEUX:
             y["leds"] = [PWMLED(p, frequency=400) for p in y["pins"]]
         self.actif = threading.Event()
+        self.parle = False          # allumés parce que le robot parle
+        self.test = False           # allumés à la main depuis la page
         threading.Thread(target=self._boucle, daemon=True).start()
 
     def _boucle(self):
@@ -78,8 +80,60 @@ class Yeux:
                 for led in y["leds"]:
                     led.off()
 
+    def _maj(self):
+        (self.actif.set if (self.parle or self.test) else self.actif.clear)()
+
     def regler(self, on):
-        (self.actif.set if on else self.actif.clear)()
+        self.parle = on
+        self._maj()
+
+    def tester(self, on):
+        self.test = on
+        self._maj()
+
+    def allumes(self):
+        return self.actif.is_set()
+
+
+# ---------- Infos système ----------
+def stats_systeme():
+    s = {}
+    try:
+        with open("/sys/class/thermal/thermal_zone0/temp") as f:
+            s["temp"] = round(int(f.read()) / 1000, 1)
+    except Exception:
+        s["temp"] = None
+    s["cpu"] = round(os.getloadavg()[0] / (os.cpu_count() or 1) * 100)
+    try:
+        mem = {}
+        with open("/proc/meminfo") as f:
+            for ligne in f:
+                k, v = ligne.split(":")
+                mem[k] = int(v.split()[0])
+        s["ram"] = round((1 - mem["MemAvailable"] / mem["MemTotal"]) * 100)
+    except Exception:
+        s["ram"] = None
+    try:
+        with open("/proc/uptime") as f:
+            sec = int(float(f.read().split()[0]))
+        s["uptime"] = f"{sec // 3600} h {sec % 3600 // 60:02d} min"
+    except Exception:
+        s["uptime"] = "?"
+    try:
+        import subprocess
+        out = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=1).stdout
+        v = int(out.strip().split("=")[1], 16)
+        if v & 0x1:
+            s["alim"] = "⚠️ sous-tension !"
+        elif v & 0x4:
+            s["alim"] = "⚠️ ralenti (chauffe)"
+        elif v & 0x10000:
+            s["alim"] = "OK (sous-tension passée)"
+        else:
+            s["alim"] = "OK"
+    except Exception:
+        s["alim"] = "?"
+    return s
 
 
 # ---------- Détection de visages ----------
@@ -226,6 +280,21 @@ PAGE = """<!DOCTYPE html>
   input[type=range] { width:100%; }
   #chat { width:100%; max-width:1100px; max-height:35vh; overflow-y:auto; display:flex; flex-direction:column; gap:8px; }
   .msg { padding:10px 14px; border-radius:12px; font-size:15px; line-height:1.4; max-width:80%; }
+  .etatgrille { width:100%; max-width:1100px; display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; }
+  .tuile { background:#222; border:1px solid #333; border-radius:12px; padding:12px 14px; font-size:14px; line-height:1.8; }
+  .tuile h3 { font-size:13px; color:#999; font-weight:500; margin:0 0 6px; }
+  .tuile b { font-weight:500; }
+  .voyant { display:inline-block; width:14px; height:14px; border-radius:50%; background:#444; margin-right:6px; vertical-align:-2px; transition:all .1s; }
+  .voyant.on { background:#2ecc71; box-shadow:0 0 8px #2ecc71; }
+  .petit { color:#888; font-size:12px; }
+  .yeux { display:flex; gap:14px; margin:4px 0 8px; }
+  .oeil { width:38px; height:38px; border-radius:50%; background:#2b2b2b; border:2px solid #444; }
+  .oeil.on { border-color:#3498db; animation:tourne 1.25s linear infinite; }
+  .oeil.d.on { animation-direction:reverse; }
+  @keyframes tourne { 0% { box-shadow:inset 10px 0 12px #3498db, 0 0 10px #3498db; }
+                      50% { box-shadow:inset -10px 0 12px #3498db, 0 0 4px #3498db; }
+                      100% { box-shadow:inset 10px 0 12px #3498db, 0 0 10px #3498db; } }
+  .chaud { color:#e67e22; } .brulant { color:#e74c3c; }
   .user { align-self:flex-end; background:#1e5a8a; }
   .assistant { align-self:flex-start; background:#333; }
 </style></head><body>
@@ -257,6 +326,32 @@ PAGE = """<!DOCTYPE html>
       </div>
     </div>
   </div>
+  <div class="etatgrille">
+    <div class="tuile"><h3>Aimants</h3>
+      <div><span class="voyant" id="v_avant"></span>Avant <span class="petit" id="vu_avant"></span></div>
+      <div><span class="voyant" id="v_arriere"></span>Arrière <span class="petit" id="vu_arriere"></span></div>
+    </div>
+    <div class="tuile"><h3>Yeux</h3>
+      <div class="yeux"><div class="oeil" id="o_g"></div><div class="oeil d" id="o_d"></div></div>
+      <button class="b" id="testyeux">Tester les yeux</button>
+    </div>
+    <div class="tuile"><h3>Moteur</h3>
+      <div>Alimenté : <b id="m_actif">-</b></div>
+      <div>Calibré : <b id="m_calib">-</b></div>
+      <div>Angle : <b id="m_angle">-</b></div>
+    </div>
+    <div class="tuile"><h3>Système</h3>
+      <div>Température : <b id="s_temp">-</b></div>
+      <div>Processeur : <b id="s_cpu">-</b> · RAM : <b id="s_ram">-</b></div>
+      <div>Alimentation : <b id="s_alim">-</b></div>
+      <div class="petit">Allumé depuis <span id="s_up">-</span></div>
+    </div>
+    <div class="tuile"><h3>Vision</h3>
+      <div>Caméra : <b id="c_fps">-</b></div>
+      <div>Détecteur : <b id="c_det">-</b></div>
+      <div>Visages : <b id="c_vis">0</b></div>
+    </div>
+  </div>
   <div id="chat"></div>
 <script>
 const $ = id => document.getElementById(id);
@@ -278,6 +373,25 @@ function connecter() {
       $("boites").innerHTML = d.boites.map((b, i) =>
         `<div class="boite${i === grand ? " cible" : ""}" style="left:${b[0]*100}%;top:${b[1]*100}%;width:${b[2]*100}%;height:${b[3]*100}%"></div>`).join("");
       $("nbv").textContent = d.boites.length ? d.boites.length + " visage" + (d.boites.length > 1 ? "s" : "") : "";
+      $("c_vis").textContent = d.boites.length;
+    }
+    if (d.type === "aimants") {
+      $("v_avant").classList.toggle("on", d.avant); $("v_arriere").classList.toggle("on", d.arriere);
+      const deg = a => a === null || a === undefined ? "" : "(vu à " + (a > 0 ? "+" : "") + a + "°)";
+      $("vu_avant").textContent = deg(d.vus.avant); $("vu_arriere").textContent = deg(d.vus.arriere);
+    }
+    if (d.type === "yeux") {
+      $("o_g").classList.toggle("on", d.on); $("o_d").classList.toggle("on", d.on);
+      $("testyeux").textContent = d.test ? "Arrêter le test" : "Tester les yeux";
+      $("testyeux").dataset.test = d.test ? "1" : "";
+    }
+    if (d.type === "systeme") {
+      const t = $("s_temp");
+      t.textContent = d.temp === null ? "?" : d.temp + " °C";
+      t.className = d.temp >= 75 ? "brulant" : d.temp >= 65 ? "chaud" : "";
+      $("s_cpu").textContent = d.cpu + " %"; $("s_ram").textContent = d.ram === null ? "?" : d.ram + " %";
+      $("s_alim").textContent = d.alim; $("s_up").textContent = d.uptime;
+      $("c_fps").textContent = d.cam_ok ? d.fps + " img/s" : "absente"; $("c_det").textContent = d.detecteur;
     }
     if (d.type === "moteur") {
       $("angle").textContent = d.calibre ? (d.angle > 0 ? "+" : "") + Math.round(d.angle) + "°" : "non calibré";
@@ -286,6 +400,9 @@ function connecter() {
       $("curseur").disabled = !d.calibre || d.occupe;
       $("calib").disabled = d.occupe;
       if (d.msg !== null && d.msg !== undefined) $("mmsg").textContent = d.msg;
+      $("m_actif").textContent = d.actif ? "oui" : "non";
+      $("m_calib").textContent = d.calibre ? "oui" : (d.occupe ? "en cours..." : "non");
+      $("m_angle").textContent = d.calibre ? (d.angle > 0 ? "+" : "") + d.angle + "°" : "-";
     }
     if (d.type === "chat") {
       const m = document.createElement("div");
@@ -304,6 +421,7 @@ b.addEventListener("pointerdown", () => presser(true));
 
 $("hp").onclick = () => envoyer({ type:"hp", on: !$("hp").classList.contains("on") });
 $("suivi").onclick = () => envoyer({ type:"suivi", on: !$("suivi").classList.contains("on") });
+$("testyeux").onclick = () => envoyer({ type:"yeux", test: !$("testyeux").dataset.test });
 document.querySelectorAll(".m").forEach(bt => bt.onclick = () => envoyer({ type:"moteur", action: bt.dataset.a }));
 $("curseur").oninput = () => { glisse = true; $("angle").textContent = $("curseur").value + "°"; };
 $("curseur").onchange = () => { glisse = false; envoyer({ type:"moteur", action:"angle", valeur: +$("curseur").value }); };
@@ -319,6 +437,9 @@ class Client:
         self.vu_le = 0.0
         self.retour_fait = True
         self.nb_visages = -1
+        self.derniers_aimants = {"avant": None, "arriere": None}
+        self.aimants = (False, False)
+        self.systeme = None
         self.yeux = Yeux()
         self.camera = Camera(sur_visages=self.sur_visages)
         try:
@@ -344,13 +465,53 @@ class Client:
     def maj_etat(self, etat):
         self.etat = etat
         self.yeux.regler(etat == "speaking")
+        asyncio.ensure_future(self.diffuser(self.etat_yeux()))
         asyncio.ensure_future(self.diffuser({"type": "etat", "etat": etat}))
+
+    def etat_yeux(self):
+        return {"type": "yeux", "on": self.yeux.allumes(), "test": self.yeux.test}
+
+    def etat_aimants(self):
+        return {"type": "aimants", "avant": self.aimants[0], "arriere": self.aimants[1],
+                "vus": self.derniers_aimants}
+
+    def nom_detecteur(self):
+        d = self.camera.detecteur
+        if not d or not d.ok:
+            return "aucun"
+        return "YuNet" if d.yunet is not None else "Haar"
+
+    # --- surveillance des aimants (20 fois/s) et du système (toutes les 2 s) ---
+    async def surveiller(self):
+        n_prec, t_prec, tick = self.camera.n, time.monotonic(), 0
+        while True:
+            await asyncio.sleep(0.05)
+            tick += 1
+            m = self.moteur
+            if m:
+                etat = (m.avant.btn.is_pressed, m.arriere.btn.is_pressed)
+                if etat != self.aimants:
+                    for i, nom in enumerate(("avant", "arriere")):
+                        if etat[i] and not self.aimants[i]:
+                            self.derniers_aimants[nom] = round(m.angle()) if m.calibre else None
+                    self.aimants = etat
+                    await self.diffuser(self.etat_aimants())
+            if tick % 40 == 0:
+                s = await asyncio.to_thread(stats_systeme)
+                maintenant = time.monotonic()
+                s["fps"] = round((self.camera.n - n_prec) / (maintenant - t_prec), 1)
+                n_prec, t_prec = self.camera.n, maintenant
+                s.update({"type": "systeme", "cam_ok": self.camera.ok, "detecteur": self.nom_detecteur()})
+                self.systeme = s
+                await self.diffuser(s)
+                if m:
+                    await self.diffuser(self.etat_moteur())
 
     def etat_moteur(self, occupe=None):
         m = self.moteur
         if not m:
-            return {"type": "moteur", "angle": 0, "calibre": False, "occupe": True, "msg": "Moteur indisponible"}
-        return {"type": "moteur", "angle": round(m.angle(), 1), "calibre": m.calibre,
+            return {"type": "moteur", "angle": 0, "calibre": False, "actif": False, "occupe": True, "msg": "Moteur indisponible"}
+        return {"type": "moteur", "angle": round(m.angle(), 1), "calibre": m.calibre, "actif": bool(m.EN.value),
                 "occupe": m.occupe() if occupe is None else occupe, "msg": self.moteur_msg}
 
     async def diffuser_moteur(self, msg=None, occupe=None):
@@ -532,6 +693,10 @@ class Client:
         await ws.send_json({"type": "hp", "on": self.hp_actif})
         await ws.send_json({"type": "suivi", "on": self.suivi})
         await ws.send_json(self.etat_moteur())
+        await ws.send_json(self.etat_yeux())
+        await ws.send_json(self.etat_aimants())
+        if self.systeme:
+            await ws.send_json(self.systeme)
         try:
             async for msg in ws:
                 if msg.type != web.WSMsgType.TEXT:
@@ -546,6 +711,9 @@ class Client:
                     self.hp_actif = bool(d.get("on"))
                     print("🔊 Haut-parleur", "activé" if self.hp_actif else "coupé")
                     await self.diffuser({"type": "hp", "on": self.hp_actif})
+                elif d.get("type") == "yeux":
+                    self.yeux.tester(bool(d.get("test")))
+                    await self.diffuser(self.etat_yeux())
                 elif d.get("type") == "suivi":
                     self.suivi = bool(d.get("on"))
                     print("🙂 Suivi des visages", "activé" if self.suivi else "désactivé")
@@ -572,6 +740,7 @@ class Client:
 
         # calibrage du moteur en arrière-plan
         asyncio.ensure_future(self.calibrer())
+        asyncio.ensure_future(self.surveiller())
 
         self.room = rtc.Room(loop=self.loop)
         room = self.room
