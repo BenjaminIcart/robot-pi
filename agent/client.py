@@ -49,10 +49,15 @@ MOT_CLE_REGEX   = re.compile(r"(?:\b(?:c|c'est|ces|ses|ce|se)\s+)?\btrois\s+(?:p
 MODELE_VOSK     = os.path.join(BASE, "..", "robot", "model")
 IGNORER_SI_PARLE = True       # ignore le mot-clé pendant que le robot parle (évite qu'il se déclenche seul)
 
-# --- Fin de phrase (détection au silence) ---
+# --- Fin de phrase : Silero VAD (reconnaît la voix humaine, pas seulement le volume) ---
+VAD_SILENCE       = 0.5       # s de silence pour que Silero signale la fin de la voix...
+ATTENTE_FIN       = 0.5       # ...puis attente en plus avant de valider (reprise possible)
+ATTENTE_FIN_DEBUT = 1.2       # attente en plus si on a encore peu parlé ("euh, dis-moi...")
+VAD_SEUIL         = 0.5       # sensibilité (0-1) : plus haut = moins sensible au bruit
+# Réglages de secours (détection au volume) si Silero n'est pas installé :
 SILENCE_FIN       = 1.3       # s de silence = fin de la question (après une vraie phrase)
 SILENCE_FIN_DEBUT = 2.0       # s de silence toléré quand on a encore peu parlé ("euh... alors...")
-PAROLE_MIN        = 1.2       # s de parole en dessous desquelles on utilise SILENCE_FIN_DEBUT
+PAROLE_MIN        = 0.8       # s de parole en dessous desquelles on attend plus longtemps (ATTENTE_FIN_DEBUT)
 ATTENTE_PAROLE    = 6.0       # s sans parole après le bip = annulation
 DUREE_MAX         = 25.0      # s max d'une question
 SEUIL_PAROLE_DB   = 10        # dB au-dessus du bruit pour DÉMARRER/compter de la parole
@@ -717,6 +722,13 @@ class Client:
         self.yeux = Yeux()
         self.camera = Camera(sur_visages=self.sur_visages)
         self.mot_cle = MotCle(MOT_CLE_MOTS, MOT_CLE_REGEX, self.sur_mot_cle)
+        self.vad, self.vad_flux, self.vad_parle = None, None, False
+        try:
+            from livekit.plugins import silero
+            self.vad = silero.VAD.load(min_silence_duration=VAD_SILENCE, activation_threshold=VAD_SEUIL)
+            print("🗣️ Fin de phrase : Silero VAD")
+        except Exception as e:
+            print("⚠️ Silero VAD indisponible (fin de phrase au volume) :", e)
         try:
             self.moteur = Moteur(log=print)
         except Exception as e:
@@ -933,7 +945,7 @@ class Client:
             print("⚠️ Pas encore d'agent dans la salle (il arrive, ou agent.py n'est pas lancé)")
             return
         try:
-            if not on:
+            if not on and not auto:                    # bouton : laisse finir le dernier mot
                 self.fin_en_attente = True
                 await asyncio.sleep(FIN_DELAI)         # laisse finir le dernier mot
                 if not self.fin_en_attente:            # rappuyé entre-temps : on continue
@@ -963,7 +975,7 @@ class Client:
         print("🗣️ Mot-clé entendu")
         await self.appuyer(True, auto=True)            # ouvre le micro de l'agent + bip
         t = time.monotonic()
-        self.tour = {"debut": t, "parole": 0.0, "dernier_son": t}
+        self.tour = {"debut": t, "parole": 0.0, "dernier_son": t, "voix": False, "fin": None}
 
     def suivre_tour(self, db):
         """Appelé toutes les 10 ms avec le niveau du micro (dB)."""
@@ -975,6 +987,14 @@ class Client:
                 self.bruit_db = float(np.percentile(self.historique_db, 20))
             return
         t, tour = time.monotonic(), self.tour
+        if self.vad_flux:                              # Silero décide de la fin (boucle_vad)
+            if not tour["voix"] and not self.vad_parle and t - tour["debut"] > ATTENTE_PAROLE:
+                self.tour = None
+                asyncio.ensure_future(self.annuler_tour())
+            elif t - tour["debut"] > DUREE_MAX:
+                self.tour = None
+                asyncio.ensure_future(self.appuyer(False, auto=True))
+            return
         seuil_parole = max(self.bruit_db + SEUIL_PAROLE_DB, -50)
         seuil_maintien = max(self.bruit_db + SEUIL_MAINTIEN_DB, -55)
         if db > seuil_parole:
@@ -992,6 +1012,34 @@ class Client:
         elif t - tour["debut"] > DUREE_MAX:
             self.tour = None
             asyncio.ensure_future(self.appuyer(False, auto=True))
+
+    async def boucle_vad(self):
+        from livekit.agents.vad import VADEventType
+        async for ev in self.vad_flux:
+            tour = self.tour
+            if ev.type == VADEventType.START_OF_SPEECH:
+                self.vad_parle = True
+                if tour:
+                    tour["voix"] = True                # la question a commencé (ou reprend)
+                    if tour["fin"]:
+                        tour["fin"].cancel()           # reprise de parole : on annule la fin
+                        tour["fin"] = None
+            elif ev.type == VADEventType.END_OF_SPEECH:
+                self.vad_parle = False
+                if not tour:
+                    continue
+                if not tour["voix"] and time.monotonic() - tour["debut"] < 1.0:
+                    continue                           # fin du mot-clé lui-même, juste après le bip
+                tour["parole"] += ev.speech_duration
+                attente = ATTENTE_FIN if tour["parole"] >= PAROLE_MIN else ATTENTE_FIN_DEBUT
+                tour["fin"] = asyncio.ensure_future(self._fin_apres(tour, attente))
+
+    async def _fin_apres(self, tour, attente):
+        await asyncio.sleep(attente)
+        if self.tour is tour:
+            self.tour = None
+            print(f"🔚 Fin de phrase ({tour['parole']:.1f} s de parole)")
+            await self.appuyer(False, auto=True)
 
     async def annuler_tour(self):
         self.appuye = False
@@ -1068,13 +1116,19 @@ class Client:
             "gain", "-l", str(GAIN_MICRO),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         print("🎙️ Micro publié")
+        if self.vad and not self.vad_flux:
+            self.vad_flux = self.vad.stream()
+            asyncio.ensure_future(self.boucle_vad())
         somme, compte = 0.0, 0
         try:
             while True:
                 data = await proc.stdout.readexactly(FRAME * 2)   # cadence = micro du robot
                 if self.source_micro == "pc":
                     data = self._prendre(self.pc_buf, FRAME * 2) or bytes(FRAME * 2)
-                await source.capture_frame(rtc.AudioFrame(data, RATE, 1, FRAME))
+                trame = rtc.AudioFrame(data, RATE, 1, FRAME)
+                await source.capture_frame(trame)
+                if self.vad_flux:
+                    self.vad_flux.push_frame(trame)
                 x = np.frombuffer(data, np.int16).astype(np.float32)
                 p = float((x * x).mean())
                 self.suivre_tour(10 * math.log10(p / 32768 ** 2 + 1e-10))
