@@ -2,6 +2,8 @@
 
 Robot sur Raspberry Pi : tête rotative (NEMA 17 + TMC2209) qui se centre grâce à des aimants, yeux LED, caméra, micro, haut-parleur et voix.
 
+Contexte complet du projet (architecture, historique, points ouverts) : [`docs/CONTEXTE_PROJET.md`](docs/CONTEXTE_PROJET.md).
+
 ## Installation
 
 ```bash
