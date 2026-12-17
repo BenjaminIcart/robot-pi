@@ -23,6 +23,7 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(BASE, "..", "moteur"))
 from moteur import Moteur, LIMITE_DEG   # noqa: E402
 import musique                          # noqa: E402
+import voix as voix_robot               # noqa: E402  (préréglages de voix, partagés avec agent.py)
 
 load_dotenv(os.path.join(BASE, ".env.local"))
 
@@ -579,6 +580,9 @@ PAGE = """<!DOCTYPE html>
   #console .warn { color:#f0b35a; }
   #console .err { color:#ff6b6b; }
   #console .h { color:#666; }
+  .vxl { display:flex; justify-content:space-between; align-items:center; gap:6px; line-height:1.5; padding:2px 0; }
+  .vxl.on { color:#5dade2; }
+  .vxl button { background:#2a2a2a; color:#ccc; border:1px solid #555; border-radius:6px; padding:2px 8px; margin-left:4px; cursor:pointer; font-size:12px; }
   .etatgrille { width:100%; max-width:1100px; display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; }
   .tuile { background:#222; border:1px solid #333; border-radius:12px; padding:12px 14px; font-size:14px; line-height:1.8; }
   .tuile h3 { font-size:13px; color:#999; font-weight:500; margin:0 0 6px; }
@@ -654,6 +658,11 @@ PAGE = """<!DOCTYPE html>
       </div>
       <div style="display:flex;align-items:center;gap:6px">Volume <input type="range" id="mu_vol" min="0" max="100" step="5" style="flex:1"></div>
       <div class="petit" id="mu_msg"></div>
+    </div>
+    <div class="tuile"><h3>Voix</h3>
+      <div id="vx_liste"></div>
+      <input id="vx_phrase" style="width:100%;box-sizing:border-box;margin-top:6px;padding:6px;border-radius:6px;border:1px solid #555;background:#1a1a1a;color:#eee;font-size:13px">
+      <div class="petit" id="vx_msg"></div>
     </div>
     <div class="tuile"><h3>Sons</h3>
       <div id="sons"></div>
@@ -753,6 +762,8 @@ $("logpause").onclick = () => {
 $("logbas").onclick = () => { const c = $("console"); c.scrollTop = c.scrollHeight; };
 $("logeff").onclick = () => { logs = []; $("console").replaceChildren(); };
 
+function voixCmd(action, id) { envoyer({ type: "voix", action, id, phrase: $("vx_phrase").value }); }
+
 function connecter() {
   ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
   ws.onmessage = e => {
@@ -783,6 +794,14 @@ function connecter() {
       $("mu_liste").innerHTML = d.fichiers.map(f => `<option value="${f.replace(/"/g, "&quot;")}">`).join("");
     }
     if (d.type === "musique_msg") $("mu_msg").textContent = d.msg;
+    if (d.type === "voix") {
+      if (!$("vx_phrase").value) $("vx_phrase").value = d.phrase;
+      $("vx_liste").innerHTML = d.liste.map(v => `<div class="vxl${v.id === d.choisie ? " on" : ""}">
+        <span>${v.id === d.choisie ? "✓ " : ""}${v.nom}</span>
+        <span><button title="Écouter" onclick="voixCmd('tester','${v.id}')">▶</button>${v.id === d.choisie ? "" :
+        `<button title="Garder cette voix" onclick="voixCmd('choisir','${v.id}')">Choisir</button>`}</span></div>`).join("");
+      if (d.msg !== undefined) $("vx_msg").textContent = d.msg;
+    }
     if (d.type === "sons") {
       $("sons").innerHTML = d.sons.map(x => `<div class="son"><div class="n">${x.nom}
         <small>${x.fichier ? "🎵 " + x.fichier.replace(/</g, "&lt;") : "par défaut"}</small></div>
@@ -964,6 +983,9 @@ class Client:
         reglages = self.charger_reglages()
         self.volume = reglages.get("volume", 100)
         self.volume_musique = reglages.get("volume_musique", 60)
+        self.voix_choisie = reglages.get("voix", voix_robot.PAR_DEFAUT)
+        if self.voix_choisie not in voix_robot.PREREGLAGES:
+            self.voix_choisie = voix_robot.PAR_DEFAUT
         self.titre_musique = None
         self.voix, self.mus, self.effets = bytearray(), bytearray(), bytearray()
         self.mus_proc, self.mus_tache = None, None
@@ -984,7 +1006,8 @@ class Client:
     def enregistrer_reglages(self):
         try:
             with open(FICHIER_REGLAGES, "w") as f:
-                json.dump({"volume": self.volume, "volume_musique": self.volume_musique}, f)
+                json.dump({"volume": self.volume, "volume_musique": self.volume_musique,
+                           "voix": self.voix_choisie}, f)
         except Exception as e:
             print("⚠️ Réglages non enregistrés :", e)
 
@@ -1125,6 +1148,33 @@ class Client:
     async def bouger(self, cible):
         await asyncio.to_thread(self.moteur.aller_angle, cible)
         await self.diffuser_moteur()
+
+    # --- voix du robot (préréglages de voix.py) ---
+    def etat_voix(self, msg=None):
+        return {"type": "voix", "choisie": self.voix_choisie, "phrase": voix_robot.PHRASE_TEST,
+                "liste": [{"id": k, "nom": v["nom"]} for k, v in voix_robot.PREREGLAGES.items()],
+                **({"msg": msg} if msg is not None else {})}
+
+    async def commande_voix(self, action, cle, phrase=""):
+        if cle not in voix_robot.PREREGLAGES:
+            return
+        nom = voix_robot.PREREGLAGES[cle]["nom"]
+        if action == "choisir":
+            self.voix_choisie = cle
+            self.enregistrer_reglages()
+        a = self.agent()
+        if not a:
+            msg = "Choisie (appliquée quand l'agent sera là)" if action == "choisir" else "Agent absent"
+        else:
+            try:
+                await self.room.local_participant.perform_rpc(
+                    destination_identity=a.identity, method="voix", response_timeout=10,
+                    payload=json.dumps({"id": cle, "tester": action == "tester", "phrase": phrase[:300]}))
+                msg = f"▶ Essai : {nom}" if action == "tester" else f"✓ Voix choisie : {nom}"
+            except Exception as e:
+                msg = f"⚠️ {e}"
+        print("🗣️", msg)
+        await self.diffuser(self.etat_voix(msg))
 
     # --- faire venir l'agent dans la salle ---
     def agent(self):
@@ -1689,6 +1739,7 @@ class Client:
         await ws.send_json({"type": "volume", "valeur": self.volume})
         await ws.send_json(self.etat_musique())
         await ws.send_json(self.etat_sons())
+        await ws.send_json(self.etat_voix())
         await ws.send_json({"type": "suivi", "on": self.suivi})
         await ws.send_json({"type": "motcle", "on": self.mot_cle_actif and self.mot_cle.ok})
         await ws.send_json({"type": "micro_source", "source": self.source_micro})
@@ -1724,6 +1775,9 @@ class Client:
                         continue
                     self.enregistrer_reglages()
                     await self.diffuser({"type": "volume", "valeur": self.volume})
+                elif d.get("type") == "voix":
+                    asyncio.ensure_future(self.commande_voix(
+                        d.get("action"), d.get("id"), str(d.get("phrase") or "")))
                 elif d.get("type") == "musique":
                     action = d.get("action")
                     if action == "jouer" and str(d.get("recherche", "")).strip():

@@ -199,6 +199,7 @@ Deux processus Python tournent **sur le Pi**, reliés par une salle LiveKit Clou
 - **Krisp BVC** (`livekit-plugins-noise-cancellation`) sur l'entrée audio via
   `room_io.RoomOptions(audio_input=AudioInputOptions(noise_cancellation=BVC()))` : retire bruit,
   autres voix et la musique du robot.
+- **Préréglages de voix** (17/12) : `agent/voix.py` (voix Cartesia + `speed` + chaîne sox). Choix enregistré dans `reglages.json` (`voix`), lu par l'agent au démarrage de session ; tuile « Voix » de la page → RPC client→agent `voix {id, tester, phrase}` (`tts.update_options(voice, extra_kwargs={speed})` + `droide.effet`; l'essai fait `session.say(..., add_to_chat_ctx=False)` puis revient à la voix choisie). Pas de clonage de la vraie voix de C-3PO (voix d'acteur réel) : on vise le style. Non vérifié sur le Pi (le paramètre `speed` via LiveKit Inference notamment).
 - **Voix droïde** : `tts_node` surchargé, l'audio TTS passe **en flux** dans `sox`
   (`EFFET_DROIDE` : `pitch -300`, `echo 0.8 0.7 3 0.35`, `sinc 150-6000`, `contrast 50`,
   `gain -l 3`). Pas de `gain -n` (il bufferise tout le fichier).
@@ -253,6 +254,7 @@ Une seule boucle asyncio, avec des threads pour la caméra/détection, Vosk et l
 | agent → client | `lister_musiques` | — | noms des fichiers du dossier `musique/` |
 | agent → client | `volume` | JSON `{cible: general\|musique, action: monter\|baisser\|regler, valeur}` | règle, enregistre, renvoie les deux volumes |
 | agent → client | `ecouter_apres` | — | ouvre le micro dès que l'agent repasse à `listening` |
+| client → agent | `voix` | JSON `{id, tester, phrase}` | choisit ou essaie un préréglage de voix |
 
 `perform_rpc(..., response_timeout=15)` côté agent.
 

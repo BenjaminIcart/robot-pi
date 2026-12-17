@@ -28,16 +28,20 @@ load_dotenv(os.path.join(BASE, ".env.local"))
 STT_MODELE = "deepgram/nova-3"
 LLM_MODELE = "openai/gpt-4.1-mini"
 TTS_MODELE = "cartesia/sonic-3"
-TTS_VOIX   = "996ec149-0dca-4389-ad08-e2d6f906b4bf"   # Mathis, voix française masculine
+# Voix + vitesse + effet sox : préréglages dans voix.py, choisis depuis la page web
+# (tuile « Voix »), le choix est enregistré dans reglages.json.
+import sys                                                     # noqa: E402
+sys.path.insert(0, BASE)
+import voix                                                    # noqa: E402
+FICHIER_REGLAGES = os.path.join(BASE, "reglages.json")
 
-# --- Effet "droïde grave" appliqué à la voix (sox, en flux) ---
-EFFET_DROIDE = [
-    "pitch", "-300",                      # plus grave
-    "echo", "0.8", "0.7", "3", "0.35",    # résonance métallique
-    "sinc", "150-6000",                   # voix "derrière un masque"
-    "contrast", "50",                     # plus présent / plus fort
-    "gain", "-l", "3",                    # volume, avec limiteur anti-saturation
-]
+
+def voix_choisie():
+    try:
+        with open(FICHIER_REGLAGES) as f:
+            return json.load(f).get("voix", voix.PAR_DEFAUT)
+    except Exception:
+        return voix.PAR_DEFAUT
 
 INSTRUCTIONS = (
     "Tu es C-3PO, un droïde majordome, poli, un peu guindé et légèrement anxieux, "
@@ -117,7 +121,7 @@ def chercher_ddg(requete, actu):
     return [f"{x.get('title', '')} : {x.get('body', '')}" for x in res]
 
 
-async def effet_droide(frames):
+async def effet_droide(frames, effet):
     """Fait passer l'audio de la voix dans sox en temps réel."""
     it = frames.__aiter__()
     try:
@@ -127,7 +131,7 @@ async def effet_droide(frames):
     sr, ch = premiere.sample_rate, premiere.num_channels
     fmt = ["-t", "raw", "-r", str(sr), "-e", "signed-integer", "-b", "16", "-c", str(ch)]
     proc = await asyncio.create_subprocess_exec(
-        "sox", "-q", "--buffer", "2048", *fmt, "-", *fmt, "-", *EFFET_DROIDE,
+        "sox", "-q", "--buffer", "2048", *fmt, "-", *fmt, "-", *effet,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL)
 
@@ -165,11 +169,13 @@ async def effet_droide(frames):
 
 
 class Droide(Agent):
-    def __init__(self) -> None:
+    def __init__(self, effet) -> None:
         super().__init__(instructions=INSTRUCTIONS)
+        self.effet = effet                      # effet sox du préréglage de voix actuel
 
     async def tts_node(self, text, model_settings: ModelSettings):
-        async for frame in effet_droide(Agent.default.tts_node(self, text, model_settings)):
+        effet = self.effet                      # figé au début de chaque phrase
+        async for frame in effet_droide(Agent.default.tts_node(self, text, model_settings), effet):
             yield frame
 
     # ---------- Outils internet ----------
@@ -313,10 +319,24 @@ server = AgentServer()
 
 @server.rtc_session(agent_name="droide")   # envoyé dans la salle par le client (dispatch explicite)
 async def entrypoint(ctx: JobContext) -> None:
+    choisie = voix_choisie()
+    p = voix.prereglage(choisie)
+    print(f"🗣️ Voix : {p['nom']}")
+    tts = inference.TTS(TTS_MODELE, voice=p["voix"], language="fr",
+                        extra_kwargs={"speed": p["vitesse"]})
+    droide = Droide(p["effet"])
+    etat_voix = {"choisie": choisie, "test": 0}
+
+    def appliquer(cle):
+        q = voix.prereglage(cle)
+        tts.update_options(voice=q["voix"], extra_kwargs={"speed": q["vitesse"]})
+        droide.effet = q["effet"]
+        return q
+
     session = AgentSession(
         stt=inference.STT(STT_MODELE, language="fr"),
         llm=inference.LLM(LLM_MODELE),
-        tts=inference.TTS(TTS_MODELE, voice=TTS_VOIX, language="fr"),
+        tts=tts,
         turn_handling=TurnHandlingOptions(turn_detection="manual"),   # appuyer pour parler
     )
 
@@ -331,7 +351,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     options = room_io.RoomOptions(audio_input=room_io.AudioInputOptions(
         noise_cancellation=noise_cancellation.BVC())) if noise_cancellation else room_io.RoomOptions()
-    await session.start(agent=Droide(), room=ctx.room, room_options=options)
+    await session.start(agent=droide, room=ctx.room, room_options=options)
     session.input.set_audio_enabled(False)      # n'écoute que quand on appuie
     if SALUTATION:
         session.generate_reply(instructions="Annonce en une courte phrase que tes circuits viennent "
@@ -357,6 +377,34 @@ async def entrypoint(ctx: JobContext) -> None:
                 texte = f"(erreur : {e})"
             print(f"⏱️ Transcription en {time.monotonic() - t0:.1f} s : {texte!r}")
         fut.add_done_callback(_fini)
+        return "ok"
+
+    @ctx.room.local_participant.register_rpc_method("voix")
+    async def rpc_voix(data: rtc.RpcInvocationData) -> str:
+        """{"id": préréglage, "tester": bool, "phrase": texte} : choisit ou essaie une voix."""
+        d = json.loads(data.payload or "{}")
+        cle = d.get("id")
+        if cle not in voix.PREREGLAGES:
+            return "inconnue"
+        if not d.get("tester"):
+            etat_voix["choisie"] = cle
+            print(f"🗣️ Voix choisie : {appliquer(cle)['nom']}")
+            return "ok"
+        etat_voix["test"] += 1
+        numero = etat_voix["test"]
+
+        async def essai():
+            session.interrupt()
+            print(f"🗣️ Essai de voix : {appliquer(cle)['nom']}")
+            try:
+                h = session.say(d.get("phrase") or voix.PHRASE_TEST, add_to_chat_ctx=False)
+                await h
+            except Exception as e:
+                print("⚠️ Essai de voix :", e)
+            finally:
+                if etat_voix["test"] == numero:        # pas d'autre essai lancé entre-temps
+                    appliquer(etat_voix["choisie"])
+        asyncio.create_task(essai())
         return "ok"
 
     @ctx.room.local_participant.register_rpc_method("cancel_turn")
