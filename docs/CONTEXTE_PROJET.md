@@ -398,6 +398,7 @@ Page unique servie par `client.py` (HTML/CSS/JS inline dans la constante `PAGE`)
   Yeux (mode + bouton test), Moteur, Système (température, CPU, RAM, alimentation via
   `vcgencmd get_throttled`, uptime), **Dernier redémarrage**, Vision (i/s caméra, détecteur, visages).
 - **Conversation** écrite.
+- **Mettre à jour et redémarrer** (tuile Système, 17/12) : `git pull --ff-only` + `sync` + `py_compile` du nouveau code ; si OK, le client sort avec le code **42** et la boucle de `lancer.sh` relance agent + client (marche avec ou sans le service). Prévient si `install.sh` a changé. Version (commit) affichée dans la tuile.
 - **Console** en direct (sous la conversation) : sortie du client (`sys.stdout/stderr` remplacés par `Copie`) et de l'agent (`lancer.sh` écrit `agent/agent.log` avec `tee`, lu en continu par `Journal.suivre_agent`). 1500 lignes gardées, message WS `log {lignes, init}`, filtres Tout/Client/Agent, recherche, pause.
 - **Dernier redémarrage** (calculé une fois au lancement) : arrêt précédent « propre » / « brutal »
   d'après `journalctl -b -1` (marqueurs d'arrêt systemd), nombre d'alertes de sous-tension du noyau

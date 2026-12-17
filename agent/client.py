@@ -688,6 +688,9 @@ PAGE = """<!DOCTYPE html>
       <div>Processeur : <b id="s_cpu">-</b> · RAM : <b id="s_ram">-</b></div>
       <div>Alimentation : <b id="s_alim">-</b></div>
       <div class="petit">Allumé depuis <span id="s_up">-</span></div>
+      <div class="petit" id="s_version" style="line-height:1.4;margin-top:4px">-</div>
+      <button class="b" id="maj" style="margin-top:6px;padding:6px 10px;font-size:13px">⬇️ Mettre à jour et redémarrer</button>
+      <div class="petit" id="maj_msg" style="line-height:1.4"></div>
     </div>
     <div class="tuile" id="t_reboot"><h3>Dernier redémarrage</h3>
       <div>Démarré le <b id="r_boot">-</b></div>
@@ -771,6 +774,12 @@ $("logpause").onclick = () => {
 $("logbas").onclick = () => { const c = $("console"); c.scrollTop = c.scrollHeight; };
 $("logeff").onclick = () => { logs = []; $("console").replaceChildren(); };
 
+$("maj").onclick = () => {
+  if (!confirm("Récupérer la dernière version (git pull) et redémarrer le robot ?")) return;
+  $("maj").disabled = true; $("maj_msg").textContent = "⬇️ En cours...";
+  envoyer({ type: "maj" });
+};
+
 function envoyerPhoto() { envoyer({ type: "photo", texte: $("ph_texte").value }); $("ph_texte").value = ""; $("ph_msg").textContent = ""; }
 $("ph_envoyer").onclick = envoyerPhoto;
 $("ph_texte").onkeydown = e => { if (e.key === "Enter") envoyerPhoto(); };
@@ -807,6 +816,8 @@ function connecter() {
       $("mu_liste").innerHTML = d.fichiers.map(f => `<option value="${f.replace(/"/g, "&quot;")}">`).join("");
     }
     if (d.type === "musique_msg") $("mu_msg").textContent = d.msg;
+    if (d.type === "version") { $("s_version").textContent = "Version : " + d.texte; $("maj").disabled = false; }
+    if (d.type === "maj") { $("maj_msg").textContent = d.msg; if (d.fin && !d.msg.startsWith("🔄")) $("maj").disabled = false; }
     if (d.type === "photo_msg") $("ph_msg").textContent = d.msg;
     if (d.type === "photo_flash") {
       const v = document.querySelector('img[src*="stream.mjpg"]');
@@ -986,6 +997,8 @@ class Client:
             self.moteur = None
         self.sockets = set()
         self.logs_attente = []           # lignes de console à envoyer à la page
+        self.code_sortie = 0             # 42 = lancer.sh relance tout (mise à jour)
+        self.maj_en_cours = False
         self.etat = "absent"
         self.appuye = False
         self.fin_en_attente = False
@@ -1166,6 +1179,59 @@ class Client:
     async def bouger(self, cible):
         await asyncio.to_thread(self.moteur.aller_angle, cible)
         await self.diffuser_moteur()
+
+    # --- mise à jour depuis la page (git pull + redémarrage) ---
+    async def mettre_a_jour(self):
+        if self.maj_en_cours:
+            return
+        self.maj_en_cours = True
+        racine = os.path.dirname(BASE)
+
+        async def cmd(*args):
+            p = await asyncio.create_subprocess_exec(*args, cwd=racine, stdout=asyncio.subprocess.PIPE,
+                                                     stderr=asyncio.subprocess.STDOUT)
+            out, _ = await p.communicate()
+            texte = out.decode(errors="replace").strip()
+            if texte:
+                print(texte)
+            return p.returncode, texte
+
+        async def msg(t, fin=False):
+            print(t)
+            await self.diffuser({"type": "maj", "msg": t, "fin": fin})
+
+        try:
+            await msg("⬇️ Mise à jour : git pull...")
+            _, avant = await cmd("git", "rev-parse", "HEAD")
+            code, sortie = await cmd("git", "pull", "--ff-only")
+            await cmd("sync")
+            if code != 0:
+                return await msg("❌ git pull a échoué (voir la console). Rien n'est redémarré.", True)
+            _, apres = await cmd("git", "rev-parse", "HEAD")
+            if avant == apres:
+                return await msg("✅ Déjà à jour, pas besoin de redémarrer.", True)
+            _, changes = await cmd("git", "diff", "--name-only", avant, apres)
+            code, _ = await cmd(sys.executable, "-m", "py_compile", "agent/agent.py", "agent/client.py",
+                                "agent/voix.py", "agent/musique.py", "moteur/moteur.py")
+            if code != 0:
+                return await msg("❌ Le nouveau code contient une erreur (voir la console) : pas de redémarrage.", True)
+            if "install.sh" in changes.split():
+                await msg("⚠️ install.sh a changé : lance ./install.sh sur le Pi après le redémarrage.")
+            await msg("🔄 Mis à jour, redémarrage du robot... (la page revient dans ~20 s)", True)
+            await asyncio.sleep(1)
+            self.code_sortie = 42
+            os.kill(os.getpid(), __import__("signal").SIGTERM)
+        finally:
+            self.maj_en_cours = False
+
+    def version(self):
+        try:
+            import subprocess
+            r = subprocess.run(["git", "log", "-1", "--format=%h · %cd · %s", "--date=format:%d/%m %H:%M"],
+                               cwd=os.path.dirname(BASE), capture_output=True, text=True, timeout=5)
+            return r.stdout.strip()[:90] or "?"
+        except Exception:
+            return "?"
 
     # --- photo pour l'IA ---
     async def envoyer_photo(self, destinataire, texte=None):
@@ -1785,6 +1851,7 @@ class Client:
         await ws.send_json(self.etat_musique())
         await ws.send_json(self.etat_sons())
         await ws.send_json(self.etat_voix())
+        await ws.send_json({"type": "version", "texte": self.version_texte})
         await ws.send_json({"type": "suivi", "on": self.suivi})
         await ws.send_json({"type": "motcle", "on": self.mot_cle_actif and self.mot_cle.ok})
         await ws.send_json({"type": "micro_source", "source": self.source_micro})
@@ -1820,6 +1887,8 @@ class Client:
                         continue
                     self.enregistrer_reglages()
                     await self.diffuser({"type": "volume", "valeur": self.volume})
+                elif d.get("type") == "maj":
+                    asyncio.ensure_future(self.mettre_a_jour())
                 elif d.get("type") == "photo":
                     asyncio.ensure_future(self.photo_depuis_page(str(d.get("texte") or "")))
                 elif d.get("type") == "voix":
@@ -1884,6 +1953,8 @@ class Client:
 
     async def lancer(self):
         self.loop = asyncio.get_running_loop()
+        self.version_texte = await asyncio.to_thread(self.version)
+        print(f"📦 Version : {self.version_texte}")
         journal.abonne = lambda e: self.loop.call_soon_threadsafe(self.logs_attente.append, e)
         threading.Thread(target=journal.suivre_agent, daemon=True).start()
         asyncio.ensure_future(self.envoyer_logs())
@@ -2042,3 +2113,4 @@ if __name__ == "__main__":
         print("Arrêt")
     finally:
         client.fermer()
+    sys.exit(client.code_sortie)

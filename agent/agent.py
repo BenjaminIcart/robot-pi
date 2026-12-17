@@ -79,7 +79,9 @@ INSTRUCTIONS = (
 # Phrases qui font prendre une photo à la caméra avant de répondre
 VOIR = re.compile(r"\b(regarde\w*|vois|voit|voyez|voir|photo\w*|cam[ée]ra|montre\w*|devant toi|"
                   r"qu'est-ce que c'est|c'est quoi (ça|ca|ce truc|cet objet)|décri\w*|lis|lire|"
-                  r"couleur|je porte|je tiens|j'ai dans la main|combien de doigts|de quoi j'ai l'air)\b",
+                  r"couleur|je porte|je tiens|j'ai dans la main|combien de doigts|de quoi j'ai l'air|"
+                  r"qui est (là|la|devant)|il y a quelqu'un|y a quelqu'un|à quoi je ressemble|"
+                  r"comment je suis habillé\w*|tu remarques|observe\w*)(?!\w)",
                   re.IGNORECASE)
 
 
