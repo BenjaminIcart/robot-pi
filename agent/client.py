@@ -708,6 +708,13 @@ PAGE = """<!DOCTYPE html>
   .oeil.d.musique { animation-delay:-0.6s; }
   @keyframes respire { 0%,100% { box-shadow:inset 0 0 10px #5aa9ff88, 0 0 4px #5aa9ff88; } 50% { box-shadow:inset 0 0 20px #5aa9ff, 0 0 16px #5aa9ff; } }
   @keyframes tourneOeil { 0%,100% { box-shadow:inset 12px 0 14px #5aa9ff, 0 0 12px #5aa9ff; } 50% { box-shadow:inset -12px 0 14px #5aa9ff, 0 0 4px #5aa9ff; } }
+  .wres { display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 -8px; border-radius:10px; cursor:pointer; }
+  .wres:hover { background:#ffffff08; } .wres.choisi { background:#e3b34c14; color:var(--or2); }
+  .wres .nom { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .barres { display:inline-flex; align-items:flex-end; gap:2px; height:14px; }
+  .barres i { width:3px; background:var(--bord2); border-radius:1px; }
+  .barres i.on { background:var(--or); }
+  .ok { color:var(--vert); }
   #r_codes { font-family:ui-monospace,Consolas,monospace; font-size:11px; color:var(--pale); word-break:break-all; }
 
   /* ---------- console ---------- */
@@ -727,6 +734,8 @@ PAGE = """<!DOCTYPE html>
     <div class="logo"><div class="tete"></div>C-3PO <small>· droïde de protocole</small></div>
     <div class="pastille"><span class="point"></span><span id="etat">Connexion...</span></div>
     <div class="espace"></div>
+    <a class="lien-haut" href="#t_wifi">Wi-Fi</a>
+    <a class="lien-haut" href="#t_acces">Accès IA</a>
     <a class="lien-haut" href="#t_systeme">Système</a>
     <a class="lien-haut" href="#t_console">Console</a>
   </header>
@@ -847,6 +856,37 @@ PAGE = """<!DOCTYPE html>
         <div class="petit" id="maj_msg" style="margin-top:6px"></div>
       </section>
 
+      <section class="carte" id="t_wifi">
+        <h2>📶 Wi-Fi</h2>
+        <div class="info"><span>Réseau</span><span class="val" id="w_reseau">-</span></div>
+        <div class="info"><span>Adresse</span><span class="val" id="w_ip">-</span></div>
+        <div id="w_liste" style="margin-top:8px"></div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <input class="champ" id="w_ssid" placeholder="Nom du réseau">
+          <button class="b" id="w_scan" title="Chercher les réseaux">↻</button>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <input class="champ" id="w_mdp" type="password" placeholder="Mot de passe (vide si ouvert)">
+          <button class="b or" id="w_go">Connecter</button>
+        </div>
+        <div class="petit" id="w_msg" style="margin-top:6px"></div>
+      </section>
+
+      <section class="carte" id="t_acces">
+        <h2>🔑 Accès IA (LiveKit)</h2>
+        <div class="info"><span>État</span><span class="val" id="a_etat">-</span></div>
+        <div class="info"><span>Serveur</span><span class="val" id="a_url" style="overflow:hidden;text-overflow:ellipsis;max-width:60%">-</span></div>
+        <div class="info"><span>Clé</span><span class="val" id="a_cle">-</span></div>
+        <input class="champ" id="a_url_in" style="width:100%;margin-top:8px" placeholder="URL : wss://ton-projet.livekit.cloud">
+        <input class="champ" id="a_cle_in" style="width:100%;margin-top:8px" placeholder="API key (vide = garder l'actuelle)">
+        <input class="champ" id="a_secret_in" type="password" style="width:100%;margin-top:8px" placeholder="API secret (vide = garder l'actuel)">
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="b" id="a_tester" style="flex:1">Tester</button>
+          <button class="b or" id="a_save" style="flex:2">Enregistrer et redémarrer</button>
+        </div>
+        <div class="petit" id="a_msg" style="margin-top:6px">Clés : cloud.livekit.io → Settings → API Keys</div>
+      </section>
+
       <section class="carte">
         <h2>📷 Vision</h2>
         <div class="info"><span>Caméra</span><span class="val" id="c_fps">-</span></div>
@@ -934,6 +974,35 @@ $("maj").onclick = () => {
   envoyer({ type: "maj" });
 };
 
+// ---------- Wi-Fi ----------
+let wifiListe = [];
+const barres = s => [25, 50, 70, 85].map((m, i) => `<i class="${s >= m ? "on" : ""}" style="height:${4 + i * 3}px"></i>`).join("");
+const echap = t => String(t).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+function choisirWifi(i) {
+  $("w_ssid").value = wifiListe[i].ssid; $("w_mdp").value = "";
+  document.querySelectorAll(".wres").forEach((e, j) => e.classList.toggle("choisi", i === j));
+  $("w_mdp").style.display = wifiListe[i].securise ? "" : "none";
+  (wifiListe[i].securise ? $("w_mdp") : $("w_go")).focus();
+}
+function connecterWifi() {
+  const ssid = $("w_ssid").value.trim();
+  if (!ssid) { $("w_msg").textContent = "Choisis ou écris un réseau"; return; }
+  envoyer({ type: "wifi", action: "connecter", ssid, mdp: $("w_mdp").value });
+  $("w_mdp").value = "";
+}
+$("w_scan").onclick = () => { $("w_msg").textContent = "Recherche des réseaux..."; envoyer({ type: "wifi", action: "scanner" }); };
+$("w_go").onclick = connecterWifi;
+$("w_mdp").onkeydown = e => { if (e.key === "Enter") connecterWifi(); };
+$("w_ssid").oninput = () => { $("w_mdp").style.display = ""; };
+
+// ---------- accès IA ----------
+function acces(action) {
+  if (action === "enregistrer" && !confirm("Enregistrer ces identifiants et redémarrer le robot ?")) return;
+  envoyer({ type: "acces", action, url: $("a_url_in").value, cle: $("a_cle_in").value, secret: $("a_secret_in").value });
+}
+$("a_tester").onclick = () => acces("tester");
+$("a_save").onclick = () => acces("enregistrer");
+
 function envoyerPhoto() { envoyer({ type: "photo", texte: $("ph_texte").value }); $("ph_texte").value = ""; $("ph_msg").textContent = ""; }
 $("ph_envoyer").onclick = envoyerPhoto;
 $("ph_texte").onkeydown = e => { if (e.key === "Enter") envoyerPhoto(); };
@@ -979,6 +1048,27 @@ function connecter() {
     if (d.type === "musique_msg") $("mu_msg").textContent = d.msg;
     if (d.type === "version") { $("s_version").textContent = "Version : " + d.texte; $("maj").disabled = false; }
     if (d.type === "maj") { $("maj_msg").textContent = d.msg; if (d.fin && !d.msg.startsWith("🔄")) $("maj").disabled = false; }
+    if (d.type === "wifi") {
+      $("w_reseau").innerHTML = !d.nm ? "NetworkManager absent" : d.ap ? '<span class="chaud">Point d’accès « C-3PO »</span>'
+        : d.reseau ? '<span class="ok">' + echap(d.reseau) + "</span>" : d.filaire ? "Câble" : '<span class="brulant">aucun</span>';
+      $("w_ip").textContent = (d.ip || []).join(" · ") || "-";
+      if (d.reseaux) {
+        wifiListe = d.reseaux;
+        $("w_liste").innerHTML = d.reseaux.length ? d.reseaux.map((r, i) => `<div class="wres" onclick="choisirWifi(${i})">
+          <span class="barres">${barres(r.signal)}</span><span class="nom">${r.actuel ? "✓ " : ""}${echap(r.ssid)}</span>
+          <span class="petit">${r.securise ? "🔒" : "ouvert"}</span></div>`).join("")
+          : '<div class="petit">' + (d.ap ? "Pas de recherche possible en point d'accès : écris le nom du réseau." : "Aucun réseau trouvé.") + "</div>";
+        if (d.msg === undefined) $("w_msg").textContent = "";
+      }
+      if (d.msg !== undefined) $("w_msg").textContent = d.msg;
+    }
+    if (d.type === "acces") {
+      $("a_etat").innerHTML = d.ok ? '<span class="ok">connecté</span>' : '<span class="brulant">' + echap(d.etat) + "</span>";
+      $("a_url").textContent = d.url || "-"; $("a_url").title = d.url || ""; $("a_cle").textContent = d.cle || "-";
+      if (!$("a_url_in").value && d.url && !d.url.includes("ton-projet")) $("a_url_in").value = d.url;
+      if (d.msg !== undefined) $("a_msg").textContent = d.msg;
+      if (d.msg && d.msg.startsWith("✅ Enregistré")) { $("a_cle_in").value = ""; $("a_secret_in").value = ""; }
+    }
     if (d.type === "photo_msg") $("ph_msg").textContent = d.msg;
     if (d.type === "photo_flash") {
       const v = document.querySelector('img[src*="stream.mjpg"]');
@@ -1131,6 +1221,101 @@ $("calib").onclick = () => envoyer({ type:"moteur", action:"calibrer" });
 PAGE = PAGE.replace("__VOLMAX__", str(VOLUME_MAX))
 
 
+# ---------- accès LiveKit ----------
+FICHIER_ENV = os.path.join(BASE, ".env.local")
+EXEMPLES_ENV = ("ton-projet", "APIxxxxxxxx", "xxxxxxxx")
+
+
+async def verifier_livekit(url, cle, secret):
+    """None si les identifiants marchent, sinon un message d'erreur lisible."""
+    if not (url and cle and secret) or any(x in url + cle + secret for x in EXEMPLES_ENV):
+        return "identifiants absents (à remplir dans la tuile Accès IA)"
+    if not url.startswith(("wss://", "ws://", "https://", "http://")):
+        return "l'URL doit commencer par wss://"
+    lk = None
+    try:
+        lk = api.LiveKitAPI(url, cle, secret)
+        await asyncio.wait_for(lk.room.list_rooms(api.ListRoomsRequest()), 10)
+        return None
+    except asyncio.TimeoutError:
+        return "serveur injoignable (pas d'internet ?)"
+    except Exception as e:
+        t = str(e)
+        if "401" in t or "unauthorized" in t.lower() or "invalid" in t.lower():
+            return "clé ou secret refusés par LiveKit"
+        if "Cannot connect" in t or "Name or service" in t or "resolve" in t.lower():
+            return "serveur injoignable (pas d'internet ou URL fausse)"
+        return t[:160]
+    finally:
+        if lk:
+            try:
+                await lk.aclose()
+            except Exception:
+                pass
+
+
+def lire_env():
+    vals = {}
+    try:
+        with open(FICHIER_ENV) as f:
+            for l in f:
+                if "=" in l and not l.lstrip().startswith("#"):
+                    k, v = l.split("=", 1)
+                    vals[k.strip()] = v.strip().strip('"').strip("'")
+    except FileNotFoundError:
+        pass
+    return vals
+
+
+def ecrire_env(url, cle, secret):
+    """Remplace les 3 valeurs LiveKit dans .env.local en gardant le reste du fichier."""
+    nouv = {"LIVEKIT_URL": url, "LIVEKIT_API_KEY": cle, "LIVEKIT_API_SECRET": secret}
+    lignes = []
+    try:
+        with open(FICHIER_ENV) as f:
+            lignes = f.read().splitlines()
+    except FileNotFoundError:
+        pass
+    vus = set()
+    for i, l in enumerate(lignes):
+        k = l.split("=", 1)[0].strip()
+        if k in nouv and "=" in l and not l.lstrip().startswith("#"):
+            lignes[i] = f"{k}={nouv[k]}"
+            vus.add(k)
+    lignes += [f"{k}={v}" for k, v in nouv.items() if k not in vus]
+    tmp = FICHIER_ENV + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("\n".join(lignes) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, FICHIER_ENV)
+
+
+def masquer(cle):
+    return cle[:5] + "…" + cle[-3:] if len(cle) > 10 else ("•" * len(cle) if cle else "")
+
+
+# ---------- Wi-Fi (NetworkManager) ----------
+WIFI_AP = "robot-ap"                    # profil créé par wifi/wifi_secours.sh
+WIFI_OCCUPE = "/tmp/robot-wifi-occupe"  # le script de secours n'intervient pas pendant une connexion
+
+
+async def commande(*args, timeout=60):
+    p = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    try:
+        out, _ = await asyncio.wait_for(p.communicate(), timeout)
+    except asyncio.TimeoutError:
+        p.kill()
+        return 124, "délai dépassé"
+    return p.returncode, out.decode(errors="replace").strip()
+
+
+def champs_nmcli(ligne):
+    """Découpe une ligne « nmcli -t » (les « : » des valeurs sont échappés en « \\: »)."""
+    return [c.replace("\\:", ":") for c in re.split(r"(?<!\\):", ligne)]
+
+
 class Client:
     def __init__(self):
         self.room = None            # créée dans lancer(), une fois la boucle asyncio démarrée
@@ -1161,6 +1346,8 @@ class Client:
         self.sockets = set()
         self.logs_attente = []           # lignes de console à envoyer à la page
         self.code_sortie = 0             # 42 = lancer.sh relance tout (mise à jour)
+        self.livekit = {"ok": False, "msg": "connexion..."}
+        self.wifi_occupe = False
         self.maj_en_cours = False
         self.etat = "absent"
         self.appuye = False
@@ -1395,6 +1582,127 @@ class Client:
             return r.stdout.strip()[:90] or "?"
         except Exception:
             return "?"
+
+    # --- accès IA (identifiants LiveKit) ---
+    def etat_acces(self, msg=None):
+        v = lire_env()
+        return {"type": "acces", "ok": self.livekit["ok"], "etat": self.livekit["msg"],
+                "url": v.get("LIVEKIT_URL", ""), "cle": masquer(v.get("LIVEKIT_API_KEY", "")),
+                **({"msg": msg} if msg is not None else {})}
+
+    async def commande_acces(self, d):
+        url = str(d.get("url") or "").strip()
+        cle = str(d.get("cle") or "").strip()
+        secret = str(d.get("secret") or "").strip()
+        actuel = lire_env()
+        url = url or actuel.get("LIVEKIT_URL", "")
+        cle = cle or actuel.get("LIVEKIT_API_KEY", "")
+        secret = secret or actuel.get("LIVEKIT_API_SECRET", "")
+        await self.diffuser(self.etat_acces("⏳ Test des identifiants..."))
+        erreur = await verifier_livekit(url, cle, secret)
+        if erreur:
+            return await self.diffuser(self.etat_acces("❌ " + erreur))
+        if d.get("action") != "enregistrer":
+            return await self.diffuser(self.etat_acces("✅ Identifiants valides (pas encore enregistrés)"))
+        try:
+            await asyncio.to_thread(ecrire_env, url, cle, secret)
+        except Exception as e:
+            return await self.diffuser(self.etat_acces(f"❌ Écriture impossible : {e}"))
+        print("🔑 Identifiants LiveKit modifiés depuis la page")
+        await self.diffuser(self.etat_acces("✅ Enregistré, redémarrage du robot... (~20 s)"))
+        await asyncio.sleep(1)
+        self.code_sortie = 42
+        os.kill(os.getpid(), __import__("signal").SIGTERM)
+
+    # --- Wi-Fi ---
+    async def etat_wifi(self, scanner=False, msg=None):
+        code, actives = await commande("nmcli", "-t", "-f", "TYPE,NAME,DEVICE", "con", "show", "--active", timeout=10)
+        etat = {"type": "wifi", "nm": code == 0, "ap": False, "reseau": None, "filaire": False, "ip": []}
+        if code == 0:
+            for l in actives.splitlines():
+                t, nom, dev = (champs_nmcli(l) + ["", "", ""])[:3]
+                if nom == WIFI_AP:
+                    etat["ap"] = True
+                elif t == "802-11-wireless":
+                    etat["reseau"] = nom
+                elif t == "802-3-ethernet":
+                    etat["filaire"] = True
+        _, ips = await commande("hostname", "-I", timeout=5)
+        etat["ip"] = [i for i in ips.split() if ":" not in i]
+        etat["nom"] = socket.gethostname()
+        if scanner and etat["nm"]:
+            if not etat["ap"]:                       # le scan ne marche pas en mode point d'accès
+                await commande("sudo", "-n", "nmcli", "dev", "wifi", "rescan", timeout=15)
+                await asyncio.sleep(3)
+            _, liste = await commande("nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list",
+                                      "--rescan", "no", timeout=15)
+            reseaux = {}
+            for l in liste.splitlines():
+                use, ssid, sig, secu = (champs_nmcli(l) + ["", "", "", ""])[:4]
+                if not ssid or ssid == "C-3PO":
+                    continue
+                sig = int(sig) if sig.isdigit() else 0
+                if ssid not in reseaux or sig > reseaux[ssid]["signal"]:
+                    reseaux[ssid] = {"ssid": ssid, "signal": sig, "securise": bool(secu and secu != "--"),
+                                     "actuel": use == "*"}
+            etat["reseaux"] = sorted(reseaux.values(), key=lambda r: -r["signal"])[:25]
+        if msg is not None:
+            etat["msg"] = msg
+        return etat
+
+    async def connecter_wifi(self, ssid, mdp):
+        if self.wifi_occupe or not ssid:
+            return
+        self.wifi_occupe = True
+        marque = lambda: open(WIFI_OCCUPE, "w").close()
+        try:
+            marque()
+            avant = await self.etat_wifi()
+            await self.diffuser(await self.etat_wifi(msg=f"⏳ Connexion à « {ssid} »... Si tu es sur le Wi-Fi du robot, "
+                                                     f"reconnecte-toi à « {ssid} » puis ouvre http://{socket.gethostname()}.local:{PORT_WEB}"))
+            print(f"📶 Connexion au Wi-Fi « {ssid} »...")
+            _, profils = await commande("nmcli", "-t", "-f", "NAME", "con", "show", timeout=10)
+            existait = ssid in profils.splitlines()
+            if avant["ap"]:
+                await commande("sudo", "-n", "nmcli", "con", "down", WIFI_AP, timeout=20)
+                await asyncio.sleep(2)
+                await commande("sudo", "-n", "nmcli", "dev", "wifi", "rescan", timeout=15)
+                await asyncio.sleep(5)
+            marque()
+            args = ["sudo", "-n", "nmcli", "--wait", "40", "dev", "wifi", "connect", ssid]
+            if mdp:
+                args += ["password", mdp]
+            code, sortie = await commande(*args, timeout=60)
+            marque()
+            if code == 0:
+                print(f"✅ Wi-Fi connecté à « {ssid} »")
+                msg = f"✅ Connecté à « {ssid} »"
+            else:
+                sortie = sortie.replace(mdp, "•••") if mdp else sortie
+                print(f"❌ Connexion Wi-Fi impossible : {sortie}")
+                if "sudo" in sortie and "password" in sortie.lower():
+                    msg = "❌ Droits manquants : lance ./wifi/installer.sh sur le Pi"
+                else:
+                    msg = "❌ Échec : " + (sortie.splitlines()[-1] if sortie else "erreur inconnue")
+                if not existait:                        # ne garde pas un profil au mauvais mot de passe
+                    await commande("sudo", "-n", "nmcli", "con", "delete", "id", ssid, timeout=15)
+                if avant["ap"]:
+                    print("📶 Retour au point d'accès du robot")
+                    await commande("sudo", "-n", "nmcli", "con", "up", WIFI_AP, timeout=30)
+            await self.diffuser(await self.etat_wifi(msg=msg))
+        finally:
+            self.wifi_occupe = False
+            try:
+                os.remove(WIFI_OCCUPE)
+            except OSError:
+                pass
+
+    async def commande_wifi(self, d):
+        action = d.get("action")
+        if action == "scanner":
+            await self.diffuser(await self.etat_wifi(scanner=True))
+        elif action == "connecter":
+            asyncio.ensure_future(self.connecter_wifi(str(d.get("ssid") or "").strip(), str(d.get("mdp") or "")))
 
     # --- photo pour l'IA ---
     async def envoyer_photo(self, destinataire, texte=None):
@@ -2015,6 +2323,8 @@ class Client:
         await ws.send_json(self.etat_sons())
         await ws.send_json(self.etat_voix())
         await ws.send_json({"type": "version", "texte": self.version_texte})
+        await ws.send_json(self.etat_acces())
+        await ws.send_json(await self.etat_wifi())
         await ws.send_json({"type": "suivi", "on": self.suivi})
         await ws.send_json({"type": "motcle", "on": self.mot_cle_actif and self.mot_cle.ok})
         await ws.send_json({"type": "micro_source", "source": self.source_micro})
@@ -2050,6 +2360,10 @@ class Client:
                         continue
                     self.enregistrer_reglages()
                     await self.diffuser({"type": "volume", "valeur": self.volume})
+                elif d.get("type") == "wifi":
+                    asyncio.ensure_future(self.commande_wifi(d))
+                elif d.get("type") == "acces":
+                    asyncio.ensure_future(self.commande_acces(d))
                 elif d.get("type") == "maj":
                     asyncio.ensure_future(self.mettre_a_jour())
                 elif d.get("type") == "photo":
@@ -2193,11 +2507,25 @@ class Client:
             asyncio.ensure_future(lire())
         room.register_text_stream_handler("robot-chat", _chat)
 
-        jeton = (api.AccessToken(os.environ["LIVEKIT_API_KEY"], os.environ["LIVEKIT_API_SECRET"])
+        # attend des identifiants LiveKit valides et internet : la page reste utilisable
+        # pendant ce temps (Wi-Fi, accès IA...), on réessaie toutes les 15 s
+        while True:
+            url, cle, secret = (os.environ.get(k, "") for k in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"))
+            erreur = await verifier_livekit(url, cle, secret)
+            if not erreur:
+                break
+            if erreur != self.livekit.get("msg"):
+                print(f"⚠️ LiveKit : {erreur} (nouvel essai toutes les 15 s ; identifiants modifiables sur la page)")
+            self.livekit = {"ok": False, "msg": erreur}
+            await self.diffuser(self.etat_acces())
+            await asyncio.sleep(15)
+        jeton = (api.AccessToken(cle, secret)
                  .with_identity("robot-pi").with_name("Robot Pi")
                  .with_grants(api.VideoGrants(room_join=True, room=SALLE))
                  .to_jwt())
-        await room.connect(os.environ["LIVEKIT_URL"], jeton)
+        await room.connect(url, jeton)
+        self.livekit = {"ok": True, "msg": "connecté"}
+        await self.diffuser(self.etat_acces())
         print(f"✅ Connecté à la salle « {SALLE} »")
 
         # commandes de l'agent (outils musique)

@@ -81,3 +81,8 @@ fi
 echo
 echo "✅ Installation terminée."
 echo "Pense à vérifier /boot/firmware/config.txt (voir README.md) puis à redémarrer."
+
+# Wi-Fi de secours (point d'accès « C-3PO » si aucun réseau) + droits pour la page web
+if command -v nmcli >/dev/null; then
+  ./wifi/installer.sh
+fi

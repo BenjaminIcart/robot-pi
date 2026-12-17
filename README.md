@@ -118,3 +118,16 @@ Avant de lancer `centrage.py`, tourne la tête à la main à peu près vers l'av
 ```
 
 Le service redémarre tout seul après 10 s s'il plante ou si le réseau n'est pas encore là.
+
+## Wi-Fi de secours et accès IA
+
+```bash
+./wifi/installer.sh     # une seule fois (aussi lancé par install.sh)
+```
+
+- Si le Pi ne trouve aucun réseau au démarrage (après 1 min), il crée le Wi-Fi **« C-3PO »**
+  (mot de passe `c3po-robot`, modifiable en haut de `wifi/wifi_secours.sh`). Connecte-toi dessus et ouvre
+  **http://10.42.0.1:8090** : la tuile **Wi-Fi** liste les réseaux, choisis-en un et entre le mot de passe.
+  Toutes les 5 min, si personne n'est connecté au point d'accès, il réessaie les réseaux connus.
+- La tuile **Accès IA** permet de tester et remplacer l'URL, la clé et le secret LiveKit (`agent/.env.local`).
+  Le robot démarre même sans identifiants valides : la page reste utilisable pour les corriger.
