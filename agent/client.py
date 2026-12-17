@@ -528,113 +528,256 @@ class Camera(io.BufferedIOBase):
 PAGE = """<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Droïde</title>
+<meta name="theme-color" content="#0d0f14">
+<title>C-3PO</title>
 <style>
+  :root {
+    --bg:#0b0d12; --bg2:#11141b; --carte:#151922; --carte2:#1b202b; --bord:#252b38; --bord2:#323a4b;
+    --texte:#e8ebf1; --doux:#8b93a7; --pale:#5d6578;
+    --or:#e3b34c; --or2:#f5d488; --bleu:#5aa9ff; --vert:#3ddc84; --rouge:#ff5c5c; --orange:#ffa94d;
+    --r:16px;
+  }
   * { box-sizing:border-box; }
-  body { margin:0; min-height:100vh; background:#1a1a1a; color:#eee; font-family:sans-serif; padding:16px;
-         display:flex; flex-direction:column; align-items:center; gap:14px; }
-  h1 { font-size:22px; font-weight:500; margin:0; }
-  #etat { font-size:14px; color:#aaa; }
-  .grille { display:flex; flex-wrap:wrap; gap:16px; justify-content:center; width:100%; max-width:1100px; }
-  .carte { background:#222; border:1px solid #333; border-radius:12px; padding:14px; }
-  .cam { flex:1 1 480px; max-width:660px; }
-  .video { position:relative; width:100%; aspect-ratio:4/3; border-radius:8px; overflow:hidden; background:#000; }
+  html { scrollbar-color:#2b3242 transparent; }
+  body { margin:0; min-height:100vh; color:var(--texte); font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+         background:radial-gradient(1200px 600px at 10% -10%, #1d1a10 0%, transparent 60%),
+                    radial-gradient(900px 500px at 110% 0%, #0f1a2b 0%, transparent 55%), var(--bg); }
+  button, input { font:inherit; color:inherit; }
+  a { color:var(--bleu); }
+
+  /* ---------- barre du haut ---------- */
+  header { position:sticky; top:0; z-index:10; display:flex; align-items:center; gap:14px; padding:12px 22px;
+           background:rgba(11,13,18,.75); backdrop-filter:blur(14px); border-bottom:1px solid var(--bord); }
+  .logo { display:flex; align-items:center; gap:10px; font-weight:700; letter-spacing:.5px; font-size:17px; }
+  .logo .tete { width:30px; height:30px; border-radius:50%; position:relative;
+                background:radial-gradient(circle at 35% 30%, var(--or2), var(--or) 55%, #9a7425); box-shadow:0 0 18px #e3b34c55; }
+  .logo .tete::before, .logo .tete::after { content:""; position:absolute; top:11px; width:6px; height:6px; border-radius:50%;
+                background:#fff6d8; box-shadow:0 0 6px #ffe9a8; }
+  .logo .tete::before { left:7px; } .logo .tete::after { right:7px; }
+  .logo small { color:var(--doux); font-weight:500; letter-spacing:0; }
+  .pastille { display:flex; align-items:center; gap:8px; padding:6px 12px 6px 10px; border-radius:999px;
+              background:var(--carte); border:1px solid var(--bord); font-size:13px; }
+  .pastille .point { width:9px; height:9px; border-radius:50%; background:var(--pale); transition:.3s; }
+  body[data-etat="listening"] .pastille .point { background:var(--vert); box-shadow:0 0 10px var(--vert); }
+  body[data-etat="ecoute"] .pastille .point { background:var(--rouge); box-shadow:0 0 10px var(--rouge); animation:clignote 1s infinite; }
+  body[data-etat="speaking"] .pastille .point { background:var(--or); box-shadow:0 0 10px var(--or); animation:clignote .6s infinite; }
+  body[data-etat="thinking"] .pastille .point, body[data-etat="transcription"] .pastille .point,
+  body[data-etat="initializing"] .pastille .point { background:var(--bleu); box-shadow:0 0 10px var(--bleu); animation:clignote 1.4s infinite; }
+  body[data-etat="absent"] .pastille .point { background:var(--rouge); }
+  @keyframes clignote { 50% { opacity:.35; } }
+  .espace { flex:1; }
+  .lien-haut { color:var(--doux); font-size:12px; text-decoration:none; padding:6px 10px; border-radius:8px; }
+  .lien-haut:hover { background:var(--carte); color:var(--texte); }
+
+  main { max-width:1320px; margin:0 auto; padding:22px; display:grid; gap:18px;
+         grid-template-columns:minmax(0,1.6fr) minmax(300px,1fr); }
+  @media (max-width:980px) {
+    main { grid-template-columns:1fr; padding:14px; gap:14px; } header { padding:10px 14px; }
+    .lien-haut, .logo small { display:none; }
+    main .pile { display:contents; }
+    .o1 { order:1; } .o2 { order:2; } .o3 { order:3; } .o4 { order:4; } .grille, .console { order:5; }
+  }
+  .logo { white-space:nowrap; }
+
+  /* ---------- cartes ---------- */
+  .carte { background:linear-gradient(180deg, var(--carte), var(--bg2)); border:1px solid var(--bord); border-radius:var(--r);
+           padding:16px 18px; box-shadow:0 10px 30px -18px #000; min-width:0; }
+  .carte > h2, .titre { display:flex; align-items:center; gap:8px; margin:0 0 12px; font-size:12px; font-weight:600;
+           letter-spacing:.08em; text-transform:uppercase; color:var(--doux); }
+  .titre .espace { flex:1; }
+  .pile { display:flex; flex-direction:column; gap:18px; min-width:0; }
+  .grille { grid-column:1 / -1; display:grid; gap:18px; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); }
+  .ligne { display:flex; align-items:center; gap:10px; min-height:34px; }
+  .ligne .lib { flex:1; color:var(--doux); }
+  .petit { color:var(--doux); font-size:12px; line-height:1.45; }
+  .val { font-weight:600; font-variant-numeric:tabular-nums; }
+  .chaud { color:var(--orange); } .brulant { color:var(--rouge); }
+  .sep { height:1px; background:var(--bord); margin:12px 0; }
+
+  /* boutons et champs */
+  .b, .b2 { display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:8px 13px; border-radius:10px;
+            border:1px solid var(--bord2); background:var(--carte2); cursor:pointer; transition:.15s; white-space:nowrap; }
+  .b:hover:not(:disabled), .b2:hover { border-color:var(--or); color:var(--or2); }
+  .b:disabled { opacity:.35; cursor:default; }
+  .b.or { background:linear-gradient(180deg, var(--or2), var(--or)); color:#241a05; border:0; font-weight:600; }
+  .b.or:hover:not(:disabled) { color:#241a05; filter:brightness(1.08); }
+  .b2 { padding:5px 10px; font-size:12px; border-radius:8px; }
+  .b2.on { background:var(--or); color:#241a05; border-color:var(--or); }
+  .champ { flex:1; min-width:0; padding:9px 12px; border-radius:10px; border:1px solid var(--bord2); background:var(--bg); outline:none; transition:.15s; }
+  .champ:focus { border-color:var(--or); box-shadow:0 0 0 3px #e3b34c22; }
+  input[type=range] { -webkit-appearance:none; appearance:none; width:100%; height:6px; border-radius:6px; background:var(--bord2); outline:none; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:18px; height:18px; border-radius:50%; background:var(--or); border:3px solid var(--bg); box-shadow:0 0 0 1px var(--or); cursor:pointer; }
+  input[type=range]::-moz-range-thumb { width:14px; height:14px; border-radius:50%; background:var(--or); border:3px solid var(--bg); cursor:pointer; }
+  input[type=range]:disabled { opacity:.35; }
+  .inter { position:relative; width:42px; height:24px; flex:none; background:var(--bord2); border-radius:12px; cursor:pointer; transition:background .2s; }
+  .inter.on { background:var(--or); }
+  .inter::after { content:""; position:absolute; top:3px; left:3px; width:18px; height:18px; border-radius:50%; background:#fff; transition:left .2s; box-shadow:0 1px 3px #0006; }
+  .inter.on::after { left:21px; }
+  .choix { display:inline-flex; padding:3px; gap:3px; border-radius:10px; background:var(--bg); border:1px solid var(--bord); }
+  .choix button { border:0; background:transparent; color:var(--doux); padding:5px 12px; border-radius:7px; cursor:pointer; font-size:13px; }
+  .choix button.on { background:var(--carte2); color:var(--texte); box-shadow:0 0 0 1px var(--bord2); }
+
+  /* ---------- vidéo ---------- */
+  .video { position:relative; width:100%; aspect-ratio:4/3; border-radius:12px; overflow:hidden; background:#000; }
   .video img { width:100%; height:100%; display:block; object-fit:cover; }
-  .cam .vide { display:none; width:100%; height:100%; align-items:center; justify-content:center; color:#777; }
-  .boite { position:absolute; border:2px solid #2ecc71; border-radius:4px; transition:all .1s linear; pointer-events:none; }
-  .boite.cible { border-color:#f1c40f; border-width:3px; }
-  .cam .ligne { margin-top:10px; }
-  .cmd { flex:0 1 330px; display:flex; flex-direction:column; align-items:center; gap:16px; }
-  #parler { width:170px; height:170px; border-radius:50%; border:4px solid #444; background:#2a2a2a;
-            color:#eee; font-size:16px; cursor:pointer; user-select:none; touch-action:none; }
-  #parler.on { background:#c0392b; border-color:#e74c3c; }
-  #parler:disabled { opacity:.4; cursor:default; }
-  .ligne { display:flex; align-items:center; gap:10px; font-size:14px; width:100%; justify-content:center; }
-  .inter { position:relative; width:46px; height:26px; background:#555; border-radius:13px; cursor:pointer; transition:background .2s; }
-  .inter.on { background:#27ae60; }
-  .inter::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; transition:left .2s; }
-  .inter.on::after { left:23px; }
-  .choix { display:flex; border:1px solid #555; border-radius:8px; overflow:hidden; }
-  .choix button { background:#2a2a2a; color:#ccc; border:0; padding:6px 14px; cursor:pointer; font-size:14px; }
-  .choix button.on { background:#2e86c1; color:#fff; }
-  .vu { flex:1; height:10px; background:#333; border-radius:5px; overflow:hidden; }
-  #vumic { height:100%; width:0; background:#2ecc71; transition:width .1s; }
-  .moteur { width:100%; border-top:1px solid #333; padding-top:14px; display:flex; flex-direction:column; gap:10px; align-items:center; }
-  .moteur h2 { font-size:15px; font-weight:500; margin:0; }
-  #angle { font-size:22px; }
-  #mmsg { font-size:13px; color:#aaa; min-height:16px; text-align:center; }
-  .boutons { display:flex; gap:8px; }
-  button.b { padding:10px 14px; border-radius:8px; border:1px solid #555; background:#2a2a2a; color:#eee; font-size:15px; cursor:pointer; }
-  button.b:disabled { opacity:.4; cursor:default; }
-  input[type=range] { width:100%; }
-  #chat { width:100%; max-width:1100px; max-height:35vh; overflow-y:auto; display:flex; flex-direction:column; gap:8px; }
-  .msg { padding:10px 14px; border-radius:12px; font-size:15px; line-height:1.4; max-width:80%; }
-  .console { width:100%; max-width:1100px; background:#111; border:1px solid #333; border-radius:12px; padding:10px 12px; box-sizing:border-box; }
-  .cbarre { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; }
-  .cbarre h3 { font-size:13px; color:#999; font-weight:500; margin:0 8px 0 0; }
-  .cbarre input { background:#222; color:#eee; border:1px solid #444; border-radius:6px; padding:5px 8px; font-size:13px; flex:1; min-width:120px; }
-  .cbarre .b2 { background:#2a2a2a; color:#ccc; border:1px solid #555; border-radius:6px; padding:5px 10px; cursor:pointer; font-size:13px; }
-  .cbarre .b2.on { background:#2e86c1; color:#fff; }
-  #console { height:40vh; overflow-y:auto; margin:0; font:12px/1.45 ui-monospace,Consolas,monospace; color:#ccc; white-space:pre-wrap; word-break:break-word; }
-  #console .agent { color:#8ec5ff; }
-  #console .warn { color:#f0b35a; }
-  #console .err { color:#ff6b6b; }
-  #console .h { color:#666; }
-  .photo { width:100%; max-width:1100px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  .photo input { flex:1; min-width:180px; padding:9px; border-radius:8px; border:1px solid #555; background:#1a1a1a; color:#eee; font-size:14px; }
+  .vide { display:none; position:absolute; inset:0; align-items:center; justify-content:center; color:var(--pale); flex-direction:column; gap:6px; }
+  .boite { position:absolute; border:2px solid var(--vert); border-radius:8px; transition:all .12s linear; pointer-events:none; box-shadow:0 0 12px #3ddc8466; }
+  .boite.cible { border-color:var(--or); box-shadow:0 0 16px #e3b34c88; }
+  .surcouche { position:absolute; left:10px; right:10px; display:flex; gap:8px; align-items:center; pointer-events:none; }
+  .surcouche.haut { top:10px; } .surcouche.bas { bottom:10px; }
+  .puce { pointer-events:auto; display:inline-flex; align-items:center; gap:8px; padding:5px 10px; border-radius:999px; font-size:12px;
+          background:rgba(8,10,14,.6); backdrop-filter:blur(8px); border:1px solid #ffffff1a; }
+  .puce .inter { transform:scale(.85); }
+  .rec { width:8px; height:8px; border-radius:50%; background:var(--rouge); box-shadow:0 0 8px var(--rouge); animation:clignote 2s infinite; }
   .flash { animation:flash .5s; }
   @keyframes flash { 0% { filter:brightness(3); } 100% { filter:none; } }
-  .vxl { display:flex; justify-content:space-between; align-items:center; gap:6px; line-height:1.5; padding:2px 0; }
-  .vxl.on { color:#5dade2; }
-  .vxl button { background:#2a2a2a; color:#ccc; border:1px solid #555; border-radius:6px; padding:2px 8px; margin-left:4px; cursor:pointer; font-size:12px; }
-  .etatgrille { width:100%; max-width:1100px; display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; }
-  .tuile { background:#222; border:1px solid #333; border-radius:12px; padding:12px 14px; font-size:14px; line-height:1.8; }
-  .tuile h3 { font-size:13px; color:#999; font-weight:500; margin:0 0 6px; }
-  .tuile b { font-weight:500; }
-  .voyant { display:inline-block; width:14px; height:14px; border-radius:50%; background:#444; margin-right:6px; vertical-align:-2px; transition:all .1s; }
-  .voyant.on { background:#2ecc71; box-shadow:0 0 8px #2ecc71; }
-  .petit { color:#888; font-size:12px; }
-  .yeux { display:flex; gap:14px; margin:4px 0 8px; }
-  .oeil { width:38px; height:38px; border-radius:50%; background:#2b2b2b; border:2px solid #444; }
-  .oeil.parle { border-color:#3498db; animation:tourne 1.25s linear infinite; }
-  .oeil.d.parle { animation-direction:reverse; }
-  .oeil.repos { border-color:#3498db; animation:respire 3s ease-in-out infinite; }
-  .oeil.musique { border-color:#3498db; animation:respire 1.2s ease-in-out infinite; }
-  .oeil.d.musique { animation-delay:-0.6s; }
-  @keyframes respire { 0%,100% { box-shadow:inset 0 0 10px #3498db88, 0 0 4px #3498db88; }
-                       50% { box-shadow:inset 0 0 18px #3498db, 0 0 12px #3498db; } }
-  @keyframes tourne { 0% { box-shadow:inset 10px 0 12px #3498db, 0 0 10px #3498db; }
-                      50% { box-shadow:inset -10px 0 12px #3498db, 0 0 4px #3498db; }
-                      100% { box-shadow:inset 10px 0 12px #3498db, 0 0 10px #3498db; } }
-  .son { display:flex; align-items:center; gap:4px; line-height:1.3; margin:3px 0; }
+  .compo { display:flex; gap:8px; margin-top:12px; }
+  #ph_msg { display:block; margin-top:6px; }
+
+  /* ---------- parler ---------- */
+  .parler { display:flex; flex-direction:column; align-items:center; gap:14px; }
+  .anneau { position:relative; width:184px; height:184px; display:grid; place-items:center; margin:6px 0 2px; }
+  .anneau::before { content:""; position:absolute; inset:-6px; border-radius:50%; border:2px dashed transparent; transition:.3s; }
+  body[data-etat="thinking"] .anneau::before, body[data-etat="transcription"] .anneau::before { border-color:var(--bleu); animation:tourne 2.4s linear infinite; }
+  body[data-etat="speaking"] .anneau::before { border:2px solid var(--or); animation:onde 1.1s ease-out infinite; }
+  body[data-etat="ecoute"] .anneau::before { border:2px solid var(--rouge); animation:onde 1s ease-out infinite; }
+  @keyframes tourne { to { transform:rotate(360deg); } }
+  @keyframes onde { 0% { transform:scale(.95); opacity:1; } 100% { transform:scale(1.18); opacity:0; } }
+  #parler { width:168px; height:168px; border-radius:50%; border:0; cursor:pointer; user-select:none; touch-action:none;
+            font-size:15px; font-weight:600; line-height:1.35; color:#241a05;
+            background:radial-gradient(circle at 35% 28%, var(--or2), var(--or) 55%, #a57a22);
+            box-shadow:0 12px 40px -10px #e3b34c88, inset 0 -6px 18px #00000033, inset 0 4px 10px #ffffff55; transition:transform .12s, filter .2s; }
+  #parler:hover:not(:disabled) { filter:brightness(1.06); }
+  #parler.on, body[data-etat="ecoute"] #parler { color:#fff; transform:scale(.96);
+            background:radial-gradient(circle at 35% 28%, #ff9a9a, var(--rouge) 55%, #a52a2a); box-shadow:0 12px 40px -8px #ff5c5c99; }
+  #parler:disabled { filter:grayscale(1) brightness(.5); cursor:default; }
+  #etat_txt { font-size:13px; color:var(--doux); min-height:20px; text-align:center; }
+  .vu { flex:1; height:8px; background:var(--bg); border-radius:5px; overflow:hidden; border:1px solid var(--bord); }
+  #vumic { height:100%; width:0; background:var(--vert); transition:width .1s; border-radius:5px; }
+  .reglages { width:100%; display:flex; flex-direction:column; gap:2px; }
+
+  /* ---------- tête ---------- */
+  .cadran { display:block; width:100%; max-width:280px; margin:0 auto; }
+  .cadran .piste { fill:none; stroke:var(--bord2); stroke-width:10; stroke-linecap:round; }
+  .cadran .zone { fill:none; stroke:#e3b34c33; stroke-width:10; stroke-linecap:round; }
+  .cadran .grad { stroke:var(--pale); stroke-width:2; }
+  #aiguille { transition:transform .35s cubic-bezier(.3,1.4,.5,1); transform-origin:100px 105px; }
+  #aiguille line { stroke:var(--or); stroke-width:4; stroke-linecap:round; filter:drop-shadow(0 0 4px #e3b34c); }
+  #angle { text-align:center; font-size:28px; font-weight:700; font-variant-numeric:tabular-nums; margin-top:2px; }
+  .boutons { display:flex; gap:8px; justify-content:center; margin:12px 0; }
+  .boutons .b { flex:1; }
+  #mmsg { text-align:center; min-height:18px; margin-top:6px; }
+  .voyants { display:flex; gap:10px; }
+  .voyants > div { flex:1; padding:8px 10px; border-radius:10px; background:var(--bg); border:1px solid var(--bord); font-size:13px; }
+  .voyant { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--bord2); margin-right:6px; transition:.1s; }
+  .voyant.on { background:var(--vert); box-shadow:0 0 10px var(--vert); }
+
+  /* ---------- conversation ---------- */
+  #chat { height:320px; overflow-y:auto; display:flex; flex-direction:column; gap:8px; padding-right:4px; }
+  #chat:empty::before { content:"Dis « C-3PO » ou maintiens le bouton pour lui parler."; color:var(--pale); margin:auto; text-align:center; }
+  .msg { padding:9px 13px; border-radius:14px; line-height:1.45; max-width:85%; animation:apparait .25s ease-out; }
+  .user { align-self:flex-end; background:linear-gradient(180deg,#2a5d99,#21497a); border-bottom-right-radius:4px; }
+  .assistant { align-self:flex-start; background:var(--carte2); border:1px solid var(--bord); border-bottom-left-radius:4px; }
+  .assistant::before { content:"C-3PO"; display:block; font-size:10px; font-weight:700; letter-spacing:.08em; color:var(--or); margin-bottom:2px; }
+  @keyframes apparait { from { opacity:0; transform:translateY(6px); } }
+
+  /* ---------- tuiles ---------- */
+  .info { display:flex; justify-content:space-between; gap:10px; padding:5px 0; border-bottom:1px dashed #ffffff0d; }
+  .info:last-of-type { border-bottom:0; }
+  .info span:first-child { color:var(--doux); }
+  .lecteur { display:flex; align-items:center; gap:10px; padding:10px; border-radius:12px; background:var(--bg); border:1px solid var(--bord); margin-bottom:10px; }
+  .disque { width:38px; height:38px; flex:none; border-radius:50%; background:conic-gradient(var(--or), #6b521b, var(--or2), #6b521b, var(--or));
+            position:relative; }
+  .disque::after { content:""; position:absolute; inset:14px; border-radius:50%; background:var(--bg); }
+  .lecteur.joue .disque { animation:tourne 3s linear infinite; }
+  #mu_titre { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .vxl, .son { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; margin:0 -8px; border-radius:10px; }
+  .vxl:hover, .son:hover { background:#ffffff06; }
+  .vxl.on { color:var(--or2); background:#e3b34c12; }
+  .vxl > span:last-child, .son .actions { display:flex; gap:4px; flex:none; }
+  .vxl button, .son button { border:1px solid var(--bord2); background:var(--carte2); border-radius:8px; padding:3px 9px; cursor:pointer; font-size:12px; }
+  .vxl button:hover, .son button:hover { border-color:var(--or); }
   .son .n { flex:1; min-width:0; }
-  .son .n small { display:block; color:#888; font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .son button { padding:3px 7px; border-radius:6px; border:1px solid #555; background:#2a2a2a; color:#eee; cursor:pointer; font-size:13px; }
-  .chaud { color:#e67e22; } .brulant { color:#e74c3c; }
-  .user { align-self:flex-end; background:#1e5a8a; }
-  .assistant { align-self:flex-start; background:#333; }
-</style></head><body>
-  <h1>Droïde majordome</h1>
-  <div id="etat">Connexion...</div>
-  <div class="grille">
-    <div class="carte cam">
-      <div class="video">
-        <img id="video" src="/stream.mjpg" alt="Caméra" onerror="this.style.display='none';document.getElementById('vide').style.display='flex'">
-        <div class="vide" id="vide">Caméra indisponible</div>
-        <div id="boites"></div>
-      </div>
-      <div class="ligne">Suivi des visages <div class="inter" id="suivi"></div> <span id="nbv"></span></div>
+  .son .n small { display:block; color:var(--pale); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .yeux { display:flex; gap:18px; justify-content:center; padding:12px; margin-bottom:8px; border-radius:12px; background:var(--bg); }
+  .oeil { width:44px; height:44px; border-radius:50%; background:#0e1420; border:2px solid var(--bord2); }
+  .oeil.parle { border-color:var(--bleu); animation:tourneOeil 1.25s linear infinite; }
+  .oeil.d.parle { animation-direction:reverse; }
+  .oeil.repos { border-color:var(--bleu); animation:respire 3s ease-in-out infinite; }
+  .oeil.musique { border-color:var(--bleu); animation:respire 1.2s ease-in-out infinite; }
+  .oeil.d.musique { animation-delay:-0.6s; }
+  @keyframes respire { 0%,100% { box-shadow:inset 0 0 10px #5aa9ff88, 0 0 4px #5aa9ff88; } 50% { box-shadow:inset 0 0 20px #5aa9ff, 0 0 16px #5aa9ff; } }
+  @keyframes tourneOeil { 0%,100% { box-shadow:inset 12px 0 14px #5aa9ff, 0 0 12px #5aa9ff; } 50% { box-shadow:inset -12px 0 14px #5aa9ff, 0 0 4px #5aa9ff; } }
+  #r_codes { font-family:ui-monospace,Consolas,monospace; font-size:11px; color:var(--pale); word-break:break-all; }
+
+  /* ---------- console ---------- */
+  .console { grid-column:1 / -1; }
+  .cbarre { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:10px; }
+  .cbarre .titre { margin:0 6px 0 0; }
+  .cbarre .champ { padding:6px 10px; font-size:13px; min-width:140px; }
+  #console { height:42vh; min-height:240px; overflow-y:auto; margin:0; padding:10px 12px; border-radius:10px; background:#07090d; border:1px solid var(--bord);
+             font:12px/1.5 ui-monospace,"Cascadia Code",Consolas,monospace; color:#c9cfdb; white-space:pre-wrap; word-break:break-word; }
+  #console .agent { color:#8ec5ff; }
+  #console .warn { color:var(--orange); }
+  #console .err { color:var(--rouge); }
+  #console .h { color:#4b5366; }
+  ::-webkit-scrollbar { width:8px; height:8px; } ::-webkit-scrollbar-thumb { background:#2b3242; border-radius:8px; }
+</style></head><body data-etat="initializing">
+  <header>
+    <div class="logo"><div class="tete"></div>C-3PO <small>· droïde de protocole</small></div>
+    <div class="pastille"><span class="point"></span><span id="etat">Connexion...</span></div>
+    <div class="espace"></div>
+    <a class="lien-haut" href="#t_systeme">Système</a>
+    <a class="lien-haut" href="#t_console">Console</a>
+  </header>
+
+  <main>
+    <div class="pile">
+      <section class="carte o1">
+        <div class="video">
+          <img id="video" src="/stream.mjpg" alt="Caméra" onerror="this.style.display='none';document.getElementById('vide').style.display='flex'">
+          <div class="vide" id="vide"><div style="font-size:28px">📷</div>Caméra indisponible</div>
+          <div id="boites"></div>
+          <div class="surcouche haut"><span class="puce"><span class="rec"></span>En direct</span><span class="espace"></span><span class="puce" id="nbv_p">🙂 <span id="nbv">aucun visage</span></span></div>
+          <div class="surcouche bas"><span class="puce">Suivi des visages <span class="inter" id="suivi"></span></span></div>
+        </div>
+        <div class="compo">
+          <input class="champ" id="ph_texte" placeholder="Demande-lui ce qu'il voit (facultatif)...">
+          <button class="b or" id="ph_envoyer">📷 Envoyer la photo</button>
+        </div>
+        <span class="petit" id="ph_msg"></span>
+      </section>
+
+      <section class="carte o3">
+        <h2>💬 Conversation</h2>
+        <div id="chat"></div>
+      </section>
     </div>
-    <div class="carte cmd">
-      <button id="parler" disabled>Maintenir<br>pour parler</button>
-      <div class="ligne">Micro <div class="choix"><button id="mic_robot" class="on">Robot</button><button id="mic_pc">PC</button></div></div>
-      <div class="petit" id="micmsg" style="text-align:center"></div>
-      <div class="ligne">🎙️ <div class="vu"><div id="vumic"></div></div></div>
-      <div class="ligne">Mot-clé « """ + MOT_CLE_NOM + """ » <div class="inter" id="motcle"></div></div>
-      <div class="ligne">Haut-parleur <div class="inter on" id="hp"></div></div>
-      <div class="ligne">🔈 <input type="range" id="volume" min="0" max="__VOLMAX__" step="5" value="100" style="flex:1"> <span id="vval" style="min-width:42px">100 %</span></div>
-      <div class="moteur">
-        <h2>Tête</h2>
+
+    <div class="pile">
+      <section class="carte parler o2">
+        <div class="anneau"><button id="parler" disabled>Maintenir<br>pour parler</button></div>
+        <div id="etat_txt"></div>
+        <div class="reglages">
+          <div class="ligne"><span class="lib">Micro</span><div class="choix"><button id="mic_robot" class="on">Robot</button><button id="mic_pc">PC</button></div></div>
+          <div class="petit" id="micmsg"></div>
+          <div class="ligne"><span>🎙️</span><div class="vu"><div id="vumic"></div></div></div>
+          <div class="ligne"><span class="lib">Mot-clé « """ + MOT_CLE_NOM + """ »</span><div class="inter" id="motcle"></div></div>
+          <div class="ligne"><span class="lib">Haut-parleur</span><div class="inter on" id="hp"></div></div>
+          <div class="ligne"><span>🔈</span><input type="range" id="volume" min="0" max="__VOLMAX__" step="5" value="100"><span id="vval" class="val" style="min-width:46px;text-align:right">100 %</span></div>
+        </div>
+      </section>
+
+      <section class="carte o4">
+        <h2>🧭 Tête</h2>
+        <svg class="cadran" viewBox="0 0 200 118">
+          <path class="piste" d="M 20 105 A 80 80 0 0 1 180 105"/>
+          <path class="zone" d="M 21.2 91.1 A 80 80 0 0 1 178.8 91.1"/>
+          <line class="grad" x1="100" y1="17" x2="100" y2="29"/>
+          <line class="grad" x1="21.2" y1="91.1" x2="31" y2="92.8"/>
+          <line class="grad" x1="178.8" y1="91.1" x2="169" y2="92.8"/>
+          <g id="aiguille"><line x1="100" y1="105" x2="100" y2="38"/><circle cx="100" cy="105" r="7" fill="#e3b34c"/></g>
+        </svg>
         <div id="angle">--°</div>
         <div class="boutons">
           <button class="b m" data-a="gauche">◀ """ + str(PAS_BOUTON) + """°</button>
@@ -642,87 +785,98 @@ PAGE = """<!DOCTYPE html>
           <button class="b m" data-a="droite">""" + str(PAS_BOUTON) + """° ▶</button>
         </div>
         <input type="range" id="curseur" min="-""" + str(LIMITE_DEG) + """" max=\"""" + str(LIMITE_DEG) + """" step="5" value="0">
-        <button class="b" id="calib">Recalibrer</button>
-        <div id="mmsg"></div>
+        <div class="sep"></div>
+        <div class="voyants">
+          <div><span class="voyant" id="v_avant"></span>Avant <div class="petit" id="vu_avant"></div></div>
+          <div><span class="voyant" id="v_arriere"></span>Arrière <div class="petit" id="vu_arriere"></div></div>
+        </div>
+        <div class="sep"></div>
+        <div class="info"><span>Alimenté</span><span class="val" id="m_actif">-</span></div>
+        <div class="info"><span>Calibré</span><span class="val" id="m_calib">-</span></div>
+        <div class="info"><span>Angle précis</span><span class="val" id="m_angle">-</span></div>
+        <div class="boutons" style="margin-bottom:0"><button class="b" id="calib">↻ Recalibrer</button></div>
+        <div class="petit" id="mmsg"></div>
+      </section>
+    </div>
+
+    <div class="grille">
+      <section class="carte">
+        <h2>🎵 Musique</h2>
+        <div class="lecteur" id="lecteur"><div class="disque"></div><div style="min-width:0;flex:1"><div class="petit">En cours</div><div id="mu_titre">rien</div></div>
+          <button class="b" id="mu_stop" title="Arrêter">■</button></div>
+        <div style="display:flex;gap:8px">
+          <input class="champ" id="mu_q" list="mu_liste" placeholder="Radio, genre, fichier, lien YouTube ou yt: titre">
+          <datalist id="mu_liste"></datalist>
+          <button class="b or" id="mu_jouer">▶</button>
+        </div>
+        <div class="ligne" style="margin-top:8px"><span class="lib">Volume</span><input type="range" id="mu_vol" min="0" max="100" step="5" style="flex:2"></div>
+        <div class="petit" id="mu_msg"></div>
+      </section>
+
+      <section class="carte">
+        <h2>🗣️ Voix</h2>
+        <div id="vx_liste"></div>
+        <input class="champ" id="vx_phrase" style="width:100%;margin-top:10px;font-size:13px" placeholder="Phrase de test">
+        <div class="petit" id="vx_msg" style="margin-top:6px"></div>
+      </section>
+
+      <section class="carte">
+        <h2>🔔 Sons</h2>
+        <div id="sons"></div>
+        <input type="file" id="son_fichier" accept="audio/*" style="display:none">
+        <div class="petit" id="son_msg"></div>
+      </section>
+
+      <section class="carte">
+        <h2>👀 Yeux</h2>
+        <div class="yeux"><div class="oeil" id="o_g"></div><div class="oeil d" id="o_d"></div></div>
+        <div class="info"><span>Mode</span><span class="val" id="yeuxmode">-</span></div>
+        <div class="boutons" style="margin-bottom:0"><button class="b" id="testyeux">Tester la rotation</button></div>
+      </section>
+
+      <section class="carte" id="t_systeme">
+        <h2>🖥️ Système</h2>
+        <div class="info"><span>Température</span><span class="val" id="s_temp">-</span></div>
+        <div class="info"><span>Processeur</span><span class="val" id="s_cpu">-</span></div>
+        <div class="info"><span>Mémoire</span><span class="val" id="s_ram">-</span></div>
+        <div class="info"><span>Alimentation</span><span class="val" id="s_alim">-</span></div>
+        <div class="info"><span>Allumé depuis</span><span class="val" id="s_up">-</span></div>
+        <div class="sep"></div>
+        <div class="petit" id="s_version">-</div>
+        <button class="b or" id="maj" style="width:100%;margin-top:10px">⬇️ Mettre à jour et redémarrer</button>
+        <div class="petit" id="maj_msg" style="margin-top:6px"></div>
+      </section>
+
+      <section class="carte">
+        <h2>📷 Vision</h2>
+        <div class="info"><span>Caméra</span><span class="val" id="c_fps">-</span></div>
+        <div class="info"><span>Détecteur</span><span class="val" id="c_det">-</span></div>
+        <div class="info"><span>Visages</span><span class="val" id="c_vis">0</span></div>
+      </section>
+
+      <section class="carte" id="t_reboot">
+        <h2>🔁 Dernier redémarrage</h2>
+        <div class="info"><span>Démarré le</span><span class="val" id="r_boot">-</span></div>
+        <div class="info"><span>Arrêt précédent</span><span class="val" id="r_arret">-</span></div>
+        <div class="petit" id="r_detail"></div>
+        <div id="r_tension" style="margin-top:4px"></div>
+        <div class="petit" id="r_vie"></div>
+        <div class="petit" id="r_err" style="margin-top:4px"></div>
+        <div id="r_codes" style="margin-top:6px"></div>
+      </section>
+    </div>
+
+    <section class="carte console" id="t_console">
+      <div class="cbarre"><div class="titre">⌨️ Console</div>
+        <div class="choix" id="logsrc"><button data-s="tout" class="on">Tout</button><button data-s="client">Client</button><button data-s="agent">Agent</button></div>
+        <input class="champ" id="logfiltre" placeholder="Filtrer...">
+        <button class="b2" id="logpause">⏸ Pause</button>
+        <button class="b2" id="logbas">⤓ Bas</button>
+        <button class="b2" id="logeff">Effacer</button>
       </div>
-    </div>
-  </div>
-  <div class="etatgrille">
-    <div class="tuile"><h3>Aimants</h3>
-      <div><span class="voyant" id="v_avant"></span>Avant <span class="petit" id="vu_avant"></span></div>
-      <div><span class="voyant" id="v_arriere"></span>Arrière <span class="petit" id="vu_arriere"></span></div>
-    </div>
-    <div class="tuile"><h3>Musique</h3>
-      <div>🎵 <b id="mu_titre">rien</b></div>
-      <div style="display:flex;gap:6px;margin:6px 0">
-        <input id="mu_q" list="mu_liste" placeholder="radio, genre, fichier, lien YouTube ou yt: titre" style="flex:1;min-width:0;padding:7px;border-radius:6px;border:1px solid #555;background:#1a1a1a;color:#eee">
-        <datalist id="mu_liste"></datalist>
-        <button class="b" id="mu_jouer" style="padding:6px 10px">▶</button>
-        <button class="b" id="mu_stop" style="padding:6px 10px">■</button>
-      </div>
-      <div style="display:flex;align-items:center;gap:6px">Volume <input type="range" id="mu_vol" min="0" max="100" step="5" style="flex:1"></div>
-      <div class="petit" id="mu_msg"></div>
-    </div>
-    <div class="tuile"><h3>Voix</h3>
-      <div id="vx_liste"></div>
-      <input id="vx_phrase" style="width:100%;box-sizing:border-box;margin-top:6px;padding:6px;border-radius:6px;border:1px solid #555;background:#1a1a1a;color:#eee;font-size:13px">
-      <div class="petit" id="vx_msg"></div>
-    </div>
-    <div class="tuile"><h3>Sons</h3>
-      <div id="sons"></div>
-      <input type="file" id="son_fichier" accept="audio/*" style="display:none">
-      <div class="petit" id="son_msg"></div>
-    </div>
-    <div class="tuile"><h3>Yeux</h3>
-      <div class="yeux"><div class="oeil" id="o_g"></div><div class="oeil d" id="o_d"></div></div>
-      <div class="petit">Mode : <span id="yeuxmode">-</span></div>
-      <button class="b" id="testyeux">Tester la rotation</button>
-    </div>
-    <div class="tuile"><h3>Moteur</h3>
-      <div>Alimenté : <b id="m_actif">-</b></div>
-      <div>Calibré : <b id="m_calib">-</b></div>
-      <div>Angle : <b id="m_angle">-</b></div>
-    </div>
-    <div class="tuile"><h3>Système</h3>
-      <div>Température : <b id="s_temp">-</b></div>
-      <div>Processeur : <b id="s_cpu">-</b> · RAM : <b id="s_ram">-</b></div>
-      <div>Alimentation : <b id="s_alim">-</b></div>
-      <div class="petit">Allumé depuis <span id="s_up">-</span></div>
-      <div class="petit" id="s_version" style="line-height:1.4;margin-top:4px">-</div>
-      <button class="b" id="maj" style="margin-top:6px;padding:6px 10px;font-size:13px">⬇️ Mettre à jour et redémarrer</button>
-      <div class="petit" id="maj_msg" style="line-height:1.4"></div>
-    </div>
-    <div class="tuile" id="t_reboot"><h3>Dernier redémarrage</h3>
-      <div>Démarré le <b id="r_boot">-</b></div>
-      <div>Arrêt précédent : <b id="r_arret">-</b></div>
-      <div class="petit" id="r_detail"></div>
-      <div id="r_tension"></div>
-      <div class="petit" id="r_vie"></div>
-      <div class="petit" id="r_err" style="line-height:1.4;margin-top:4px"></div>
-      <div class="petit" id="r_codes" style="font-family:monospace;line-height:1.4;margin-top:4px"></div>
-    </div>
-    <div class="tuile"><h3>Vision</h3>
-      <div>Caméra : <b id="c_fps">-</b></div>
-      <div>Détecteur : <b id="c_det">-</b></div>
-      <div>Visages : <b id="c_vis">0</b></div>
-    </div>
-  </div>
-  <div class="photo">
-    <input id="ph_texte" placeholder="Question sur ce que voit la caméra (facultatif)...">
-    <button class="b" id="ph_envoyer">📷 Envoyer la photo</button>
-    <span class="petit" id="ph_msg"></span>
-  </div>
-  <div id="chat"></div>
-  <div class="console">
-    <div class="cbarre"><h3>Console</h3>
-      <div class="choix" id="logsrc"><button data-s="tout" class="on">Tout</button><button data-s="client">Client</button><button data-s="agent">Agent</button></div>
-      <input id="logfiltre" placeholder="Filtrer...">
-      <button class="b2" id="logpause">⏸ Pause</button>
-      <button class="b2" id="logbas">⤓ Bas</button>
-      <button class="b2" id="logeff">Effacer</button>
-    </div>
-    <pre id="console"></pre>
-  </div>
+      <pre id="console"></pre>
+    </section>
+  </main>
 <script>
 const $ = id => document.getElementById(id);
 const ETATS = { absent:"Robot absent (agent.py lancé ?)", initializing:"Démarrage...",
@@ -791,7 +945,13 @@ function connecter() {
   ws.onmessage = e => {
     const d = JSON.parse(e.data);
     if (d.type === "log") { ajouterLogs(d.lignes, d.init); return; }
-    if (d.type === "etat") { $("etat").textContent = ETATS[d.etat] || d.etat; $("parler").disabled = d.etat === "absent"; }
+    if (d.type === "etat") {
+      $("etat").textContent = ETATS[d.etat] || d.etat; $("parler").disabled = d.etat === "absent";
+      document.body.dataset.etat = d.etat;
+      $("etat_txt").textContent = { listening:"Dis « C-3PO » ou maintiens le bouton", ecoute:"Parle, je t'écoute...",
+        speaking:"C-3PO parle", thinking:"Il réfléchit...", transcription:"Il a compris, il réfléchit...",
+        absent:"L'agent IA n'est pas dans la salle", initializing:"Démarrage..." }[d.etat] || "";
+    }
     if (d.type === "hp") $("hp").classList.toggle("on", d.on);
     if (d.type === "suivi") $("suivi").classList.toggle("on", d.on);
     if (d.type === "motcle") $("motcle").classList.toggle("on", d.on);
@@ -807,11 +967,12 @@ function connecter() {
       d.boites.forEach((b, i) => { if (b[2] * b[3] > aire) { aire = b[2] * b[3]; grand = i; } });
       $("boites").innerHTML = d.boites.map((b, i) =>
         `<div class="boite${i === grand ? " cible" : ""}" style="left:${b[0]*100}%;top:${b[1]*100}%;width:${b[2]*100}%;height:${b[3]*100}%"></div>`).join("");
-      $("nbv").textContent = d.boites.length ? d.boites.length + " visage" + (d.boites.length > 1 ? "s" : "") : "";
+      $("nbv").textContent = d.boites.length ? d.boites.length + " visage" + (d.boites.length > 1 ? "s" : "") : "aucun visage";
       $("c_vis").textContent = d.boites.length;
     }
     if (d.type === "musique") {
       $("mu_titre").textContent = d.titre || "rien";
+      $("lecteur").classList.toggle("joue", !!d.titre);
       if (!reglageMus) $("mu_vol").value = d.volume;
       $("mu_liste").innerHTML = d.fichiers.map(f => `<option value="${f.replace(/"/g, "&quot;")}">`).join("");
     }
@@ -833,10 +994,10 @@ function connecter() {
     }
     if (d.type === "sons") {
       $("sons").innerHTML = d.sons.map(x => `<div class="son"><div class="n">${x.nom}
-        <small>${x.fichier ? "🎵 " + x.fichier.replace(/</g, "&lt;") : "par défaut"}</small></div>
+        <small>${x.fichier ? "🎵 " + x.fichier.replace(/</g, "&lt;") : "par défaut"}</small></div><div class="actions">
         <button title="Écouter sur le robot" onclick="testerSon('${x.id}')">▶</button>
         <button title="Importer un fichier" onclick="importerSon('${x.id}')">📂</button>
-        ${x.fichier ? `<button title="Revenir au son par défaut" onclick="resetSon('${x.id}')">↺</button>` : ""}</div>`).join("");
+        ${x.fichier ? `<button title="Revenir au son par défaut" onclick="resetSon('${x.id}')">↺</button>` : ""}</div></div>`).join("");
     }
     if (d.type === "redemarrage") {
       $("r_boot").textContent = d.boot || "?";
@@ -870,7 +1031,7 @@ function connecter() {
     }
     if (d.type === "moteur") {
       $("angle").textContent = d.calibre ? (d.angle > 0 ? "+" : "") + Math.round(d.angle) + "°" : "non calibré";
-      if (!glisse && d.calibre) $("curseur").value = Math.round(d.angle);
+      if (!glisse && d.calibre) { $("curseur").value = Math.round(d.angle); aiguille(d.angle); }
       document.querySelectorAll(".m").forEach(b => b.disabled = !d.calibre || d.occupe);
       $("curseur").disabled = !d.calibre || d.occupe;
       $("calib").disabled = d.occupe;
@@ -885,7 +1046,8 @@ function connecter() {
       $("chat").appendChild(m); $("chat").scrollTop = $("chat").scrollHeight;
     }
   };
-  ws.onclose = () => { $("etat").textContent = "Déconnecté du Pi"; $("parler").disabled = true; setTimeout(connecter, 2000); };
+  ws.onclose = () => { $("etat").textContent = "Déconnecté du Pi"; $("parler").disabled = true;
+    document.body.dataset.etat = "absent"; $("etat_txt").textContent = "Reconnexion..."; setTimeout(connecter, 2000); };
 }
 connecter();
 
@@ -961,7 +1123,8 @@ $("mu_vol").oninput = () => { reglageMus = true; envoyer({ type:"musique", actio
 $("mu_vol").onchange = () => { reglageMus = false; };
 $("testyeux").onclick = () => envoyer({ type:"yeux", test: !$("testyeux").dataset.test });
 document.querySelectorAll(".m").forEach(bt => bt.onclick = () => envoyer({ type:"moteur", action: bt.dataset.a }));
-$("curseur").oninput = () => { glisse = true; $("angle").textContent = $("curseur").value + "°"; };
+function aiguille(a) { $("aiguille").style.transform = `rotate(${a}deg)`; }
+$("curseur").oninput = () => { glisse = true; $("angle").textContent = $("curseur").value + "°"; aiguille(+$("curseur").value); };
 $("curseur").onchange = () => { glisse = false; envoyer({ type:"moteur", action:"angle", valeur: +$("curseur").value }); };
 $("calib").onclick = () => envoyer({ type:"moteur", action:"calibrer" });
 </script></body></html>"""
