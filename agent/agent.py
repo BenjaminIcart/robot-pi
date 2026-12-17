@@ -73,8 +73,50 @@ INSTRUCTIONS = (
     "quand on te demande explicitement de monter, baisser ou régler le son ou la musique. "
     "Tu as une caméra dans la tête : quand un message est accompagné d'une photo, c'est ce que "
     "tu vois en ce moment devant toi. Réponds en t'appuyant dessus, en une ou deux phrases, "
-    "sans dire « sur la photo » (dis plutôt « je vois »)."
+    "sans dire « sur la photo » (dis plutôt « je vois »). "
+    "Si on te dit qui est devant toi (prénom reconnu par ta caméra), appelle cette personne par son prénom "
+    "de temps en temps, avec « maître » ou « maîtresse » selon le cas. "
+    "Mémoire : quand on te demande de retenir ou de te souvenir de quelque chose, ou qu'on te donne une "
+    "information personnelle durable (prénom, goût, anniversaire, habitude), appelle l'outil retenir. "
+    "Quand on te demande d'oublier quelque chose, appelle oublier avec le texte exact du souvenir. "
+    "Minuteurs et rappels : utilise minuteur pour une durée (« dans 20 minutes »), rappel pour un "
+    "message à une heure ou après un délai, alarme pour un réveil à une heure précise. Pour une heure, "
+    "donne-la au format HH:MM ; si besoin appelle d'abord date_heure."
 )
+
+# Mouvements de tête selon le début de la phrase dite par C-3PO
+REFUS = re.compile(r"^\W*(non\b|hélas|malheureusement|je crains|je suis (vraiment )?désolé|désolé|"
+                   r"impossible|je ne (peux|sais) pas|certainement pas|absolument pas)", re.IGNORECASE)
+SURPRISE = re.compile(r"^\W*(oh\b|ah\b|mon dieu|ciel\b|par exemple|quelle (horreur|catastrophe|surprise))",
+                      re.IGNORECASE)
+
+# ---------- mémoire (agent/memoire.json, partagée avec la page web) ----------
+FICHIER_MEMOIRE = os.path.join(BASE, "memoire.json")
+MEMOIRE_MAX = 150
+
+
+def charger_memoire():
+    try:
+        with open(FICHIER_MEMOIRE) as f:
+            return [m for m in json.load(f) if isinstance(m, dict) and m.get("texte")]
+    except Exception:
+        return []
+
+
+def sauver_memoire(liste):
+    tmp = FICHIER_MEMOIRE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(liste[-MEMOIRE_MAX:], f, ensure_ascii=False, indent=1)
+    os.replace(tmp, FICHIER_MEMOIRE)
+
+
+def instructions_completes():
+    souvenirs = charger_memoire()
+    if not souvenirs:
+        return INSTRUCTIONS
+    lignes = "\n".join(f"- {m['texte']}" for m in souvenirs)
+    return (INSTRUCTIONS + "\n\nCe dont tu te souviens (ta mémoire, à utiliser naturellement quand c'est "
+            "utile, sans tout réciter) :\n" + lignes)
 
 # Phrases qui font prendre une photo à la caméra avant de répondre
 VOIR = re.compile(r"\b(regarde\w*|vois|voit|voyez|voir|photo\w*|cam[ée]ra|montre\w*|devant toi|"
@@ -127,7 +169,9 @@ CLIENT_ID  = "robot-pi"  # identité du client du Pi dans la salle
 
 def CONFIRMER(resultat):
     """Ajoute au résultat d'une action la consigne de confirmer sans relancer."""
-    if resultat.startswith(("Lecture lancée", "Lecture YouTube lancée", "Musique arrêtée", "Volume général")):
+    if resultat.startswith(("Lecture lancée", "Lecture YouTube lancée", "Musique arrêtée", "Volume général",
+                            "C'est noté", "Oublié", "Minuteur réglé", "Rappel programmé", "Alarme réglée",
+                            "Annulé")):
         return resultat + " Confirme en quelques mots, sans poser de question et sans appeler attendre_reponse."
     return resultat                  # échec : il peut expliquer ou proposer autre chose
 
@@ -217,13 +261,42 @@ async def effet_droide(frames, effet):
         await proc.wait()
 
 
+async def observer_debut(text):
+    """Laisse passer le texte vers la voix, et déclenche un geste de tête selon le début de la phrase."""
+    debut, fait = "", False
+
+    def geste():
+        g = "non" if REFUS.search(debut) else "surpris" if SURPRISE.search(debut) else None
+        if g:
+            asyncio.create_task(appeler_client("geste", g))
+    async for morceau in text:
+        if not fait:
+            debut += morceau
+            if len(debut) >= 40 or any(c in debut for c in ".!?,"):
+                fait = True
+                geste()
+        yield morceau
+    if not fait:
+        geste()
+
+
 class Droide(Agent):
     def __init__(self, effet) -> None:
-        super().__init__(instructions=INSTRUCTIONS)
+        super().__init__(instructions=instructions_completes())
         self.effet = effet                      # effet sox du préréglage de voix actuel
+
+    async def recharger_memoire(self):
+        await self.update_instructions(instructions_completes())
 
     async def on_user_turn_completed(self, turn_ctx, new_message):
         texte = new_message.text_content or ""
+        # qui est devant la caméra (reconnaissance des visages du client)
+        try:
+            presents = await asyncio.wait_for(appeler_client("presents"), 2)
+        except Exception:
+            presents = ""
+        if presents and not presents.startswith("Le haut-parleur"):
+            new_message.content.append(f"(Devant ta caméra en ce moment : {presents}.)")
         if not VOIR.search(texte):
             return
         t0 = time.monotonic()
@@ -238,8 +311,95 @@ class Droide(Agent):
 
     async def tts_node(self, text, model_settings: ModelSettings):
         effet = self.effet                      # figé au début de chaque phrase
-        async for frame in effet_droide(Agent.default.tts_node(self, text, model_settings), effet):
+        async for frame in effet_droide(Agent.default.tts_node(self, observer_debut(text), model_settings), effet):
             yield frame
+
+    # ---------- Mémoire ----------
+    @function_tool
+    async def retenir(self, context: RunContext, info: str) -> str:
+        """Enregistre durablement une information (sur l'utilisateur, ses proches, ses goûts...).
+
+        Args:
+            info: L'information à retenir, en une phrase autonome (ex. « Benjamin aime le jazz »).
+        """
+        info = info.strip()
+        liste = charger_memoire()
+        if not any(m["texte"].lower() == info.lower() for m in liste):
+            liste.append({"texte": info, "date": datetime.now(FUSEAU).strftime("%d/%m/%Y")})
+            sauver_memoire(liste)
+            await self.recharger_memoire()
+        print(f"🧠 Retenu : {info}")
+        return CONFIRMER(f"C'est noté : {info}.")
+
+    @function_tool
+    async def oublier(self, context: RunContext, info: str) -> str:
+        """Efface un souvenir de ta mémoire.
+
+        Args:
+            info: Le texte du souvenir à effacer (ou un mot-clé qui le désigne sans ambiguïté).
+        """
+        liste = charger_memoire()
+        cle = info.strip().lower()
+        restants = [m for m in liste if cle not in m["texte"].lower() and m["texte"].lower() not in cle]
+        if len(restants) == len(liste):
+            return "Aucun souvenir ne correspond : demande lequel effacer."
+        sauver_memoire(restants)
+        await self.recharger_memoire()
+        print(f"🧠 Oublié : {info}")
+        return CONFIRMER(f"Oublié ({len(liste) - len(restants)} souvenir(s)).")
+
+    # ---------- Minuteurs, rappels, alarmes ----------
+    async def _rappel(self, **d):
+        return await appeler_client("rappel", json.dumps(d))
+
+    @function_tool
+    async def minuteur(self, context: RunContext, minutes: float, nom: str = "") -> str:
+        """Lance un minuteur qui sonne après une durée.
+
+        Args:
+            minutes: Durée en minutes (0.5 = 30 secondes).
+            nom: Ce que mesure le minuteur, facultatif (ex. « les pâtes »).
+        """
+        return CONFIRMER(await self._rappel(action="ajouter", type="minuteur", dans=minutes * 60, texte=nom))
+
+    @function_tool
+    async def rappel(self, context: RunContext, message: str, dans_minutes: float | None = None,
+                     heure: str | None = None, date: str | None = None) -> str:
+        """Programme un rappel vocal : soit après un délai, soit à une heure (et éventuellement une date).
+
+        Args:
+            message: Ce qu'il faudra rappeler (ex. « sortir le linge »).
+            dans_minutes: Délai en minutes, si le rappel est relatif (« dans 20 minutes »).
+            heure: Heure au format HH:MM, si le rappel est à une heure précise.
+            date: Date au format AAAA-MM-JJ, seulement si ce n'est pas la prochaine occurrence de l'heure.
+        """
+        return CONFIRMER(await self._rappel(action="ajouter", type="rappel", texte=message,
+                                            dans=dans_minutes * 60 if dans_minutes else None, heure=heure, date=date))
+
+    @function_tool
+    async def alarme(self, context: RunContext, heure: str, message: str = "") -> str:
+        """Règle une alarme (réveil) à une heure précise.
+
+        Args:
+            heure: Heure au format HH:MM.
+            message: Message facultatif à annoncer.
+        """
+        return CONFIRMER(await self._rappel(action="ajouter", type="alarme", heure=heure, texte=message))
+
+    @function_tool
+    async def lister_rappels(self, context: RunContext) -> str:
+        """Liste les minuteurs, rappels et alarmes en cours."""
+        return await self._rappel(action="lister")
+
+    @function_tool
+    async def annuler_rappel(self, context: RunContext, numero: int | None = None, texte: str | None = None) -> str:
+        """Annule un minuteur, un rappel ou une alarme.
+
+        Args:
+            numero: Le numéro donné par lister_rappels.
+            texte: Ou un mot qui le désigne (ex. « linge », « pâtes », « tous »).
+        """
+        return CONFIRMER(await self._rappel(action="annuler", numero=numero, texte=texte))
 
     # ---------- Outils internet ----------
     @function_tool
@@ -463,6 +623,35 @@ async def entrypoint(ctx: JobContext) -> None:
         asyncio.create_task(lire())
 
     ctx.room.register_byte_stream_handler("photo", sur_photo)
+
+    @ctx.room.local_participant.register_rpc_method("personne")
+    async def rpc_personne(data: rtc.RpcInvocationData) -> str:
+        nom = (data.payload or "").strip()
+        if nom:
+            print(f"👋 Salutation : {nom}")
+            session.generate_reply(instructions=(
+                f"{nom} vient d'apparaître devant ta caméra. Salue cette personne par son prénom en une "
+                f"phrase courte et chaleureuse, à la manière de C-3PO (par exemple « Ah, maître {nom} ! »). "
+                "Ne pose pas de question."))
+        return "ok"
+
+    @ctx.room.local_participant.register_rpc_method("annonce")
+    async def rpc_annonce(data: rtc.RpcInvocationData) -> str:
+        d = json.loads(data.payload or "{}")
+        quoi = {"minuteur": "Le minuteur", "alarme": "L'alarme", "rappel": "Le rappel"}.get(d.get("type"), "Le rappel")
+        detail = f" : « {d['texte']} »" if d.get("texte") else ""
+        retard = " (avec du retard, le robot était éteint)" if d.get("retard") else ""
+        print(f"⏰ Annonce : {quoi}{detail}")
+        session.generate_reply(instructions=(
+            f"{quoi}{detail} vient de sonner{retard}. Annonce-le maintenant en une ou deux phrases courtes, "
+            "à la manière de C-3PO. Ne pose pas de question."))
+        return "ok"
+
+    @ctx.room.local_participant.register_rpc_method("memoire")
+    async def rpc_memoire(data: rtc.RpcInvocationData) -> str:
+        await droide.recharger_memoire()
+        print("🧠 Mémoire rechargée (modifiée depuis la page)")
+        return "ok"
 
     @ctx.room.local_participant.register_rpc_method("voix")
     async def rpc_voix(data: rtc.RpcInvocationData) -> str:

@@ -25,3 +25,6 @@ musique/
 sons/
 agent/vie.json
 agent/agent.log
+agent/visages.json
+agent/memoire.json
+agent/rappels.json

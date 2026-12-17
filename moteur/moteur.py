@@ -186,8 +186,9 @@ class Moteur:
             self.verrou.release()
 
     # ---------- déplacement ----------
-    def aller_angle(self, angle):
-        """Va à un angle (°) par rapport au centre, limité à ±LIMITE_DEG. False si occupé."""
+    def aller_angle(self, angle, doux=False):
+        """Va à un angle (°) par rapport au centre, limité à ±LIMITE_DEG. False si occupé.
+        doux=True : mouvement lent et régulier (gestes naturels)."""
         if not self.calibre:
             return False
         angle = max(-LIMITE_DEG, min(LIMITE_DEG, angle))
@@ -195,7 +196,7 @@ class Moteur:
             return False
         try:
             self.activer()
-            self._aller_vers(deg(angle))
+            self._aller_vers(deg(angle), lent=doux)
             return True
         finally:
             self.verrou.release()

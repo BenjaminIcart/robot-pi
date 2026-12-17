@@ -55,6 +55,17 @@ if [ "$(stat -c %s "$f" 2>/dev/null || echo 0)" -lt 100000 ]; then
   echo "⚠️ modèle de visages incomplet, supprimé : relance install.sh (sinon détection Haar, moins précise)"
 fi
 
+echo "=== Modèle de reconnaissance des visages (SFace) ==="
+f=modeles/face_recognition_sface_2021dec.onnx
+if [ "$(stat -c %s "$f" 2>/dev/null || echo 0)" -lt 5000000 ]; then
+  rm -f "$f"
+  wget --tries=5 -O "$f" https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx \
+    || echo "⚠️ échec : $f (relance install.sh, ou le robot le téléchargera lui-même)"
+  if [ "$(stat -c %s "$f" 2>/dev/null || echo 0)" -lt 5000000 ]; then rm -f "$f"; fi
+else
+  echo "déjà présent"
+fi
+
 echo "=== Dossiers musique et sons ==="
 mkdir -p musique sons
 [ -f sons/demarrage.mp3 ] || [ -f sons/demarrage.wav ] || \

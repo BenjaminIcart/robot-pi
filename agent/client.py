@@ -184,6 +184,32 @@ ZONE_MORTE      = 4           # écart (°) en dessous duquel on ne bouge pas
 RETOUR_CENTRE_S = 8           # retour au centre après N s sans visage (0 = jamais)
 MODELE_YUNET    = os.path.join(BASE, "..", "modeles", "face_detection_yunet_2023mar.onnx")
 
+# --- Reconnaissance des visages (modèle SFace d'OpenCV, téléchargé au premier lancement) ---
+MODELE_SFACE    = os.path.join(BASE, "..", "modeles", "face_recognition_sface_2021dec.onnx")
+URL_SFACE       = ("https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/"
+                   "face_recognition_sface_2021dec.onnx")
+FICHIER_VISAGES = os.path.join(BASE, "visages.json")   # visages enregistrés (prénom → empreintes)
+SEUIL_RECO      = 0.40        # similarité minimale (0-1) pour reconnaître quelqu'un (0.363 = seuil d'OpenCV)
+RECO_HZ         = 1.5         # reconnaissances par seconde
+SALUT_APRES_S   = 30 * 60     # ne resalue pas la même personne avant 30 min
+PRESENT_S       = 30          # « devant la caméra » si vu il y a moins de 30 s
+ECHANTILLONS    = 6           # images prises pour enregistrer un visage
+
+# --- Mouvements naturels de la tête ---
+VIVANT_DEMARRAGE  = True      # mouvements naturels actifs au lancement (réglable sur la page)
+PAROLE_AMPLITUDE  = 4         # ° de petits mouvements pendant qu'il parle
+PAROLE_INTERVALLE = (1.2, 2.8)
+REGARD_APRES_S    = 25        # s sans visage avant de regarder autour de lui
+REGARD_INTERVALLE = (30, 75)  # s entre deux coups d'œil au repos
+REGARD_AMPLITUDE  = 45        # ° max quand il regarde autour
+NON_AMPLITUDE     = 10        # ° du « non » de la tête
+
+# --- Mémoire et rappels ---
+FICHIER_MEMOIRE = os.path.join(BASE, "memoire.json")   # partagée avec agent.py
+FICHIER_RAPPELS = os.path.join(BASE, "rappels.json")
+RAPPEL_RETARD_MAX = 3600      # s : un rappel manqué (robot éteint) depuis moins d'1 h sonne quand même
+ALERTE_S          = 20        # s de clignotement des yeux quand ça sonne
+
 YEUX = [
     {"pins": (5, 6),   "vitesse": 0.8, "sens": +1},  # broches 29, 31
     {"pins": (16, 26), "vitesse": 0.8, "sens": -1},  # broches 36, 37
@@ -205,9 +231,12 @@ class Yeux:
         self.parle = False          # le robot parle
         self.test = False           # rotation forcée depuis la page
         self.musique = False        # une musique joue
+        self.alerte_fin = 0.0       # minuteur / rappel qui sonne : clignotement
         threading.Thread(target=self._boucle, daemon=True).start()
 
     def mode(self):
+        if time.monotonic() < self.alerte_fin:
+            return "alerte"
         if self.parle or self.test:
             return "parle"
         return "musique" if self.musique else "repos"
@@ -218,7 +247,9 @@ class Yeux:
             t = time.monotonic() - t0
             mode = self.mode()
             for y in YEUX:
-                if mode == "parle":
+                if mode == "alerte":
+                    v0 = v1 = 1.0 if int(t * 4) % 2 == 0 else 0.03
+                elif mode == "parle":
                     a = 2 * math.pi * y["vitesse"] * t * y["sens"]
                     v0 = (0.5 + 0.5 * math.sin(a)) ** 2.2
                     v1 = (0.5 + 0.5 * math.sin(a + math.pi)) ** 2.2
@@ -425,6 +456,7 @@ class Detecteur:
     def __init__(self, taille):
         self.ok, self.yunet, self.haar = False, None, None
         self.w, self.h = taille
+        self.bruts = []             # visages YuNet complets (avec repères), pour la reconnaissance
         try:
             import cv2
         except ImportError:
@@ -457,12 +489,99 @@ class Detecteur:
         cv2 = self.cv2
         if self.yunet is not None:
             _, faces = self.yunet.detect(bgr)
+            self.bruts = [] if faces is None else [f.copy() for f in faces]
             res = [] if faces is None else [f[:4] for f in faces]
         else:
             gris = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
             res = self.haar.detectMultiScale(gris, 1.1, 5, minSize=(30, 30))
         return [[round(float(x) / self.w, 3), round(float(y) / self.h, 3),
                  round(float(w) / self.w, 3), round(float(h) / self.h, 3)] for x, y, w, h in res]
+
+
+# ---------- Reconnaissance des visages ----------
+class Reconnaissance:
+    """Empreintes SFace (128 valeurs) comparées à celles enregistrées dans visages.json."""
+    def __init__(self):
+        self.ok, self.modele, self.verrou = False, None, threading.Lock()
+        self.connus = self._charger()
+        try:
+            import cv2
+            self.cv2 = cv2
+        except ImportError:
+            return
+        if not hasattr(cv2, "FaceRecognizerSF"):
+            print("⚠️ OpenCV trop ancien pour la reconnaissance des visages")
+            return
+        if os.path.exists(MODELE_SFACE) and os.path.getsize(MODELE_SFACE) > 5_000_000:
+            self._ouvrir()
+        else:
+            threading.Thread(target=self._telecharger, daemon=True).start()
+
+    def _ouvrir(self):
+        try:
+            self.modele = self.cv2.FaceRecognizerSF.create(MODELE_SFACE, "")
+            self.ok = True
+            print(f"🧑 Reconnaissance des visages prête ({len(self.connus)} personne(s) connue(s))")
+        except Exception as e:
+            print("⚠️ Modèle SFace illisible :", str(e).splitlines()[-1])
+
+    def _telecharger(self):
+        import urllib.request
+        os.makedirs(os.path.dirname(MODELE_SFACE), exist_ok=True)
+        tmp = MODELE_SFACE + ".part"
+        for essai in range(3):
+            try:
+                print("⬇️ Téléchargement du modèle de reconnaissance des visages (~37 Mo)...")
+                urllib.request.urlretrieve(URL_SFACE, tmp)
+                if os.path.getsize(tmp) > 5_000_000:
+                    os.replace(tmp, MODELE_SFACE)
+                    self._ouvrir()
+                    return
+            except Exception as e:
+                print("⚠️ Téléchargement SFace :", e)
+            time.sleep(30 * (essai + 1))
+        print("⚠️ Reconnaissance des visages indisponible (modèle non téléchargé, relance ./install.sh)")
+
+    @staticmethod
+    def _charger():
+        try:
+            with open(FICHIER_VISAGES) as f:
+                return {nom: [np.array(v, dtype=np.float32) for v in vs] for nom, vs in json.load(f).items()}
+        except Exception:
+            return {}
+
+    def _sauver(self):
+        tmp = FICHIER_VISAGES + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({nom: [v.round(5).tolist() for v in vs] for nom, vs in self.connus.items()}, f)
+        os.replace(tmp, FICHIER_VISAGES)
+
+    def empreinte(self, image, brut, echelle):
+        """image : image couleur pleine résolution ; brut : visage YuNet en coordonnées de détection."""
+        f = np.array(brut, dtype=np.float32).copy()
+        f[:14] *= echelle
+        crop = self.modele.alignCrop(image, f)
+        v = self.modele.feature(crop).flatten().astype(np.float32)
+        return v / (np.linalg.norm(v) + 1e-9)
+
+    def identifier(self, v):
+        meilleur, score = None, 0.0
+        with self.verrou:
+            for nom, vs in self.connus.items():
+                s = max(float(np.dot(v, e)) for e in vs)
+                if s > score:
+                    meilleur, score = nom, s
+        return (meilleur, score) if score >= SEUIL_RECO else (None, score)
+
+    def ajouter(self, nom, empreintes):
+        with self.verrou:
+            self.connus[nom] = (self.connus.get(nom, []) + list(empreintes))[-20:]
+            self._sauver()
+
+    def supprimer(self, nom):
+        with self.verrou:
+            self.connus.pop(nom, None)
+            self._sauver()
 
 
 # ---------- Caméra ----------
@@ -706,6 +825,22 @@ PAGE = """<!DOCTYPE html>
   .oeil.repos { border-color:var(--bleu); animation:respire 3s ease-in-out infinite; }
   .oeil.musique { border-color:var(--bleu); animation:respire 1.2s ease-in-out infinite; }
   .oeil.d.musique { animation-delay:-0.6s; }
+  .oeil.alerte { border-color:var(--rouge); animation:alerteOeil .25s steps(1) infinite; }
+  @keyframes alerteOeil { 0% { box-shadow:inset 0 0 22px var(--rouge), 0 0 18px var(--rouge); } 50% { box-shadow:none; } }
+  .boite .etiquette { position:absolute; left:-2px; bottom:100%; margin-bottom:4px; padding:2px 8px; border-radius:6px;
+          background:var(--or); color:#241a05; font-size:12px; font-weight:700; white-space:nowrap; }
+  .ligne-liste { display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 -8px; border-radius:10px; }
+  .ligne-liste:hover { background:#ffffff06; }
+  .ligne-liste .txt { flex:1; min-width:0; }
+  .ligne-liste .txt small { display:block; color:var(--pale); font-size:11px; }
+  .ligne-liste button { border:1px solid var(--bord2); background:var(--carte2); border-radius:8px; padding:2px 8px; cursor:pointer; font-size:12px; }
+  .ligne-liste button:hover { border-color:var(--rouge); color:var(--rouge); }
+  .vide-liste { color:var(--pale); font-size:12px; padding:4px 0 8px; }
+  .compte { font-variant-numeric:tabular-nums; font-weight:700; color:var(--or2); }
+  #bandeau { display:none; position:fixed; left:50%; top:70px; transform:translateX(-50%); z-index:20; padding:12px 18px;
+             border-radius:14px; background:linear-gradient(180deg,#ff7a7a,#d94141); color:#fff; font-weight:600;
+             box-shadow:0 14px 40px -10px #ff5c5caa; align-items:center; gap:12px; animation:apparait .3s; }
+  #bandeau button { background:#ffffff33; border:0; color:#fff; padding:5px 12px; border-radius:8px; cursor:pointer; }
   @keyframes respire { 0%,100% { box-shadow:inset 0 0 10px #5aa9ff88, 0 0 4px #5aa9ff88; } 50% { box-shadow:inset 0 0 20px #5aa9ff, 0 0 16px #5aa9ff; } }
   @keyframes tourneOeil { 0%,100% { box-shadow:inset 12px 0 14px #5aa9ff, 0 0 12px #5aa9ff; } 50% { box-shadow:inset -12px 0 14px #5aa9ff, 0 0 4px #5aa9ff; } }
   .wres { display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 -8px; border-radius:10px; cursor:pointer; }
@@ -740,6 +875,7 @@ PAGE = """<!DOCTYPE html>
     <a class="lien-haut" href="#t_console">Console</a>
   </header>
 
+  <div id="bandeau"><span id="bandeau_txt"></span><button id="bandeau_ok">OK</button></div>
   <main>
     <div class="pile">
       <section class="carte o1">
@@ -803,7 +939,9 @@ PAGE = """<!DOCTYPE html>
         <div class="info"><span>Alimenté</span><span class="val" id="m_actif">-</span></div>
         <div class="info"><span>Calibré</span><span class="val" id="m_calib">-</span></div>
         <div class="info"><span>Angle précis</span><span class="val" id="m_angle">-</span></div>
-        <div class="boutons" style="margin-bottom:0"><button class="b" id="calib">↻ Recalibrer</button></div>
+        <div class="ligne"><span class="lib">Mouvements naturels</span><div class="inter" id="vivant"></div></div>
+        <div class="boutons" style="margin:6px 0 0"><button class="b" id="g_non">« Non »</button><button class="b" id="g_surpris">Surpris</button>
+          <button class="b" id="calib">↻ Recalibrer</button></div>
         <div class="petit" id="mmsg"></div>
       </section>
     </div>
@@ -841,6 +979,37 @@ PAGE = """<!DOCTYPE html>
         <div class="yeux"><div class="oeil" id="o_g"></div><div class="oeil d" id="o_d"></div></div>
         <div class="info"><span>Mode</span><span class="val" id="yeuxmode">-</span></div>
         <div class="boutons" style="margin-bottom:0"><button class="b" id="testyeux">Tester la rotation</button></div>
+      </section>
+
+      <section class="carte" id="t_rappels">
+        <h2>⏰ Minuteurs et rappels</h2>
+        <div id="rp_liste"></div>
+        <div style="display:flex;gap:8px;margin-top:6px">
+          <input class="champ" id="rp_min" type="number" min="0.5" step="0.5" placeholder="min" style="flex:0 0 72px">
+          <input class="champ" id="rp_txt" placeholder="Message (vide = minuteur)">
+          <button class="b or" id="rp_go">+</button>
+        </div>
+        <div class="petit" id="rp_msg" style="margin-top:6px">À la voix : « C-3PO, rappelle-moi de sortir le linge dans 20 minutes »</div>
+      </section>
+
+      <section class="carte" id="t_visages">
+        <h2>🧑 Visages connus</h2>
+        <div id="vc_liste"></div>
+        <div style="display:flex;gap:8px;margin-top:6px">
+          <input class="champ" id="vc_nom" placeholder="Prénom de la personne devant la caméra">
+          <button class="b or" id="vc_go">Enregistrer</button>
+        </div>
+        <div class="petit" id="vc_msg" style="margin-top:6px"></div>
+      </section>
+
+      <section class="carte" id="t_memoire">
+        <h2>🧠 Mémoire</h2>
+        <div id="me_liste" style="max-height:220px;overflow-y:auto"></div>
+        <div style="display:flex;gap:8px;margin-top:6px">
+          <input class="champ" id="me_txt" placeholder="Ajouter un souvenir...">
+          <button class="b or" id="me_go">+</button>
+        </div>
+        <div class="petit" style="margin-top:6px">À la voix : « C-3PO, retiens que j'adore le jazz »</div>
       </section>
 
       <section class="carte" id="t_systeme">
@@ -1003,6 +1172,39 @@ function acces(action) {
 $("a_tester").onclick = () => acces("tester");
 $("a_save").onclick = () => acces("enregistrer");
 
+// ---------- tête, visages, mémoire, rappels ----------
+$("vivant").onclick = () => envoyer({ type: "vivant", on: !$("vivant").classList.contains("on") });
+$("g_non").onclick = () => envoyer({ type: "geste", nom: "non" });
+$("g_surpris").onclick = () => envoyer({ type: "geste", nom: "surpris" });
+$("vc_go").onclick = () => envoyer({ type: "visage", action: "enregistrer", nom: $("vc_nom").value });
+$("vc_nom").onkeydown = e => { if (e.key === "Enter") $("vc_go").click(); };
+let connus = [];
+function oublierVisage(i) { const nom = connus[i]; if (nom && confirm("Oublier le visage de " + nom + " ?")) envoyer({ type: "visage", action: "supprimer", nom }); }
+function ajouterSouvenir() { const t = $("me_txt").value.trim(); if (t) envoyer({ type: "memoire", action: "ajouter", texte: t }); $("me_txt").value = ""; }
+$("me_go").onclick = ajouterSouvenir;
+$("me_txt").onkeydown = e => { if (e.key === "Enter") ajouterSouvenir(); };
+function oublierSouvenir(i) { envoyer({ type: "memoire", action: "supprimer", index: i }); }
+function ajouterRappel() {
+  const m = parseFloat($("rp_min").value);
+  if (!(m > 0)) { $("rp_msg").textContent = "Indique une durée en minutes"; return; }
+  envoyer({ type: "rappel", action: "ajouter", minutes: m, texte: $("rp_txt").value.trim() });
+  $("rp_min").value = ""; $("rp_txt").value = "";
+}
+$("rp_go").onclick = ajouterRappel;
+$("rp_txt").onkeydown = e => { if (e.key === "Enter") ajouterRappel(); };
+$("bandeau_ok").onclick = () => { $("bandeau").style.display = "none"; envoyer({ type: "rappel", action: "stop" }); };
+let rappels = [], decalage = 0;
+function duree(s) { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return h ? `${h} h ${String(m).padStart(2, "0")}` : `${m}:${String(x).padStart(2, "0")}`; }
+function dessinerRappels() {
+  const t = Date.now() / 1000 + decalage, ic = { minuteur: "⏱️", alarme: "🔔", rappel: "📝" };
+  $("rp_liste").innerHTML = rappels.length ? rappels.map(r => `<div class="ligne-liste"><span>${ic[r.type] || "⏰"}</span>
+    <div class="txt">${echap(r.texte || r.type)}<small>${new Date(r.quand * 1000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</small></div>
+    <span class="compte">${duree(r.quand - t)}</span><button title="Annuler" onclick="envoyer({type:'rappel',action:'annuler',id:${r.id}})">✕</button></div>`).join("")
+    : '<div class="vide-liste">Aucun minuteur en cours</div>';
+}
+setInterval(() => { if (rappels.length) dessinerRappels(); }, 1000);
+
 function envoyerPhoto() { envoyer({ type: "photo", texte: $("ph_texte").value }); $("ph_texte").value = ""; $("ph_msg").textContent = ""; }
 $("ph_envoyer").onclick = envoyerPhoto;
 $("ph_texte").onkeydown = e => { if (e.key === "Enter") envoyerPhoto(); };
@@ -1035,7 +1237,8 @@ function connecter() {
       let grand = -1, aire = 0;
       d.boites.forEach((b, i) => { if (b[2] * b[3] > aire) { aire = b[2] * b[3]; grand = i; } });
       $("boites").innerHTML = d.boites.map((b, i) =>
-        `<div class="boite${i === grand ? " cible" : ""}" style="left:${b[0]*100}%;top:${b[1]*100}%;width:${b[2]*100}%;height:${b[3]*100}%"></div>`).join("");
+        `<div class="boite${i === grand ? " cible" : ""}" style="left:${b[0]*100}%;top:${b[1]*100}%;width:${b[2]*100}%;height:${b[3]*100}%">${
+          d.noms && d.noms[i] ? `<span class="etiquette">${echap(d.noms[i])}</span>` : ""}</div>`).join("");
       $("nbv").textContent = d.boites.length ? d.boites.length + " visage" + (d.boites.length > 1 ? "s" : "") : "aucun visage";
       $("c_vis").textContent = d.boites.length;
     }
@@ -1069,6 +1272,26 @@ function connecter() {
       if (d.msg !== undefined) $("a_msg").textContent = d.msg;
       if (d.msg && d.msg.startsWith("✅ Enregistré")) { $("a_cle_in").value = ""; $("a_secret_in").value = ""; }
     }
+    if (d.type === "vivant") $("vivant").classList.toggle("on", d.on);
+    if (d.type === "connus") {
+      connus = d.noms;
+      $("vc_liste").innerHTML = d.noms.length ? d.noms.map((n, i) => `<div class="ligne-liste"><span>${d.presents.includes(n) ? "🟢" : "⚪"}</span>
+        <div class="txt">${echap(n)}</div><button title="Oublier" onclick="oublierVisage(${i})">✕</button></div>`).join("")
+        : '<div class="vide-liste">Personne pour l’instant</div>';
+      if (d.msg !== undefined) $("vc_msg").textContent = d.msg;
+      else if (!d.ok) $("vc_msg").textContent = "Modèle de reconnaissance en préparation...";
+      else if ($("vc_msg").textContent.startsWith("Modèle")) $("vc_msg").textContent = "";
+      if (d.msg && d.msg.startsWith("✅")) $("vc_nom").value = "";
+    }
+    if (d.type === "memoire") {
+      $("me_liste").innerHTML = d.souvenirs.length ? d.souvenirs.map((m, i) => `<div class="ligne-liste"><div class="txt">${echap(m.texte)}
+        <small>${echap(m.date || "")}</small></div><button title="Oublier" onclick="oublierSouvenir(${i})">✕</button></div>`).join("")
+        : '<div class="vide-liste">Rien en mémoire pour l’instant</div>';
+    }
+    if (d.type === "rappels") { rappels = d.liste; decalage = d.maintenant - Date.now() / 1000; dessinerRappels(); }
+    if (d.type === "rappel_msg") $("rp_msg").textContent = d.msg;
+    if (d.type === "alerte") { $("bandeau_txt").textContent = d.texte; $("bandeau").style.display = "flex";
+      setTimeout(() => { $("bandeau").style.display = "none"; }, 30000); }
     if (d.type === "photo_msg") $("ph_msg").textContent = d.msg;
     if (d.type === "photo_flash") {
       const v = document.querySelector('img[src*="stream.mjpg"]');
@@ -1106,8 +1329,8 @@ function connecter() {
       $("vu_avant").textContent = deg(d.vus.avant); $("vu_arriere").textContent = deg(d.vus.arriere);
     }
     if (d.type === "yeux") {
-      ["o_g", "o_d"].forEach(id => { $(id).classList.remove("parle", "musique", "repos"); $(id).classList.add(d.mode); });
-      $("yeuxmode").textContent = { parle:"parle (rotation)", musique:"musique (zones opposées)", repos:"repos (respiration)" }[d.mode];
+      ["o_g", "o_d"].forEach(id => { $(id).classList.remove("parle", "musique", "repos", "alerte"); $(id).classList.add(d.mode); });
+      $("yeuxmode").textContent = { parle:"parle (rotation)", musique:"musique (zones opposées)", repos:"repos (respiration)", alerte:"alerte (clignote)" }[d.mode];
       $("testyeux").textContent = d.test ? "Arrêter le test" : "Tester la rotation";
       $("testyeux").dataset.test = d.test ? "1" : "";
     }
@@ -1347,6 +1570,17 @@ class Client:
         self.logs_attente = []           # lignes de console à envoyer à la page
         self.code_sortie = 0             # 42 = lancer.sh relance tout (mise à jour)
         self.livekit = {"ok": False, "msg": "connexion..."}
+        self.reco = Reconnaissance()
+        self.reconnus = []               # [(centre_x, centre_y, nom, instant)] dernières reconnaissances
+        self.vus = {}                    # prénom -> dernière fois vu
+        self.salues = {}                 # prénom -> dernière salutation
+        self.enregistrement = None       # prénom en cours d'enregistrement depuis la page
+        self.derniers_visages = []
+        self.vivant = self.charger_reglages().get("vivant", VIVANT_DEMARRAGE)
+        self.tete_base = None            # angle autour duquel il bouge en parlant
+        self.prochain_geste = 0.0
+        self.prochain_regard = time.monotonic() + 40
+        self.rappels = self.charger_rappels()
         self.wifi_occupe = False
         self.maj_en_cours = False
         self.etat = "absent"
@@ -1388,7 +1622,7 @@ class Client:
         try:
             with open(FICHIER_REGLAGES, "w") as f:
                 json.dump({"volume": self.volume, "volume_musique": self.volume_musique,
-                           "voix": self.voix_choisie}, f)
+                           "voix": self.voix_choisie, "vivant": self.vivant}, f)
         except Exception as e:
             print("⚠️ Réglages non enregistrés :", e)
 
@@ -1507,15 +1741,25 @@ class Client:
         if self.loop:
             self.loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self.traiter_visages(boites)))
 
+    def nom_de(self, b):
+        """Prénom reconnu pour cette boîte (reconnaissance récente au même endroit)."""
+        cx, cy, t = b[0] + b[2] / 2, b[1] + b[3] / 2, time.monotonic()
+        for x, y, nom, quand in self.reconnus:
+            if t - quand < 2.5 and abs(x - cx) < 0.12 and abs(y - cy) < 0.15:
+                return nom
+        return None
+
     async def traiter_visages(self, boites):
+        self.derniers_visages = boites
         if boites or self.nb_visages != 0:          # n'envoie pas en boucle quand il n'y a personne
-            await self.diffuser({"type": "visages", "boites": boites})
+            await self.diffuser({"type": "visages", "boites": boites, "noms": [self.nom_de(b) for b in boites]})
         self.nb_visages = len(boites)
+        if boites:
+            self.vu_le, self.retour_fait = time.monotonic(), False
         m = self.moteur
         if not (self.suivi and m and m.calibre) or m.occupe():
             return
         if boites:
-            self.vu_le, self.retour_fait = time.monotonic(), False
             x, y, w, h = max(boites, key=lambda b: b[2] * b[3])     # le plus grand visage
             ecart = ((x + w / 2) - 0.5) * CAM_FOV_H * SUIVI_SENS
             if abs(ecart) > ZONE_MORTE:
@@ -1526,9 +1770,364 @@ class Client:
             self.retour_fait = True
             asyncio.ensure_future(self.bouger(0))
 
-    async def bouger(self, cible):
-        await asyncio.to_thread(self.moteur.aller_angle, cible)
+    async def bouger(self, cible, doux=False):
+        await asyncio.to_thread(self.moteur.aller_angle, cible, doux)
         await self.diffuser_moteur()
+
+    # --- mouvements naturels de la tête ---
+    def tete_libre(self):
+        m = self.moteur
+        return bool(self.vivant and m and m.calibre and not m.occupe())
+
+    async def animer_tete(self):
+        import random
+        etat_prec = None
+        while True:
+            await asyncio.sleep(0.2)
+            m, t = self.moteur, time.monotonic()
+            if self.etat == "speaking" and etat_prec != "speaking" and m and m.calibre:
+                self.tete_base, self.prochain_geste = m.angle(), t + 0.6
+            if etat_prec == "speaking" and self.etat != "speaking" and self.tete_base is not None:
+                if self.tete_libre() and not self.derniers_visages:
+                    asyncio.ensure_future(self.bouger(self.tete_base, doux=True))
+                self.tete_base = None
+            etat_prec = self.etat
+            if not self.tete_libre():
+                continue
+            if self.etat == "speaking" and self.tete_base is not None:
+                if t >= self.prochain_geste:            # petits mouvements pendant qu'il parle
+                    self.prochain_geste = t + random.uniform(*PAROLE_INTERVALLE)
+                    if self.derniers_visages:           # suit quelqu'un : bouge autour de l'angle actuel
+                        self.tete_base = m.angle()
+                    cible = self.tete_base + random.uniform(-PAROLE_AMPLITUDE, PAROLE_AMPLITUDE)
+                    asyncio.ensure_future(self.bouger(cible, doux=True))
+            elif (self.etat == "listening" and not self.tour and not self.appuye
+                  and t - self.vu_le > REGARD_APRES_S and t >= self.prochain_regard):
+                self.prochain_regard = t + random.uniform(*REGARD_INTERVALLE)
+                asyncio.ensure_future(self.regarder_autour())
+
+    async def regarder_autour(self):
+        """Au repos, sans personne : un ou deux coups d'œil, puis retour au centre."""
+        import random
+        for _ in range(random.choice((1, 1, 2))):
+            if not self.tete_libre() or self.derniers_visages or self.etat != "listening":
+                return
+            await self.bouger(random.uniform(-REGARD_AMPLITUDE, REGARD_AMPLITUDE), doux=True)
+            await asyncio.sleep(random.uniform(1.5, 3.5))
+        if self.tete_libre() and not self.derniers_visages:
+            await self.bouger(random.uniform(-5, 5), doux=True)
+
+    async def attendre_tete(self, maxi=1.5):
+        fin = time.monotonic() + maxi
+        while self.moteur and self.moteur.occupe() and time.monotonic() < fin:
+            await asyncio.sleep(0.05)
+        return self.tete_libre()
+
+    async def geste(self, nom):
+        if not await self.attendre_tete():
+            return "occupé"
+        a = self.moteur.angle()
+        if nom == "non":
+            for d in (-NON_AMPLITUDE, NON_AMPLITUDE, -NON_AMPLITUDE * 0.6, NON_AMPLITUDE * 0.6, 0):
+                await asyncio.to_thread(self.moteur.aller_angle, a + d)
+        elif nom == "surpris":
+            await asyncio.to_thread(self.moteur.aller_angle, a + (6 if a <= 0 else -6))
+            await asyncio.sleep(0.25)
+            await asyncio.to_thread(self.moteur.aller_angle, a, True)
+        await self.diffuser_moteur()
+        return "ok"
+
+    async def se_tourner(self):
+        """Mot-clé entendu : se tourne vers la personne (visage visible), ou la cherche du regard."""
+        if not self.suivi or not self.tete_libre():
+            return
+        m = self.moteur
+        if self.derniers_visages:
+            x, y, w, h = max(self.derniers_visages, key=lambda b: b[2] * b[3])
+            ecart = ((x + w / 2) - 0.5) * CAM_FOV_H * SUIVI_SENS
+            if abs(ecart) > ZONE_MORTE:
+                await self.bouger(m.angle() + ecart)           # correction complète d'un coup
+            return
+        depart = m.angle()
+        for cible in (depart - 30, depart + 30):               # cherche quelqu'un, 2 coups d'œil max
+            await self.bouger(cible, doux=True)
+            await asyncio.sleep(0.6)
+            if self.derniers_visages:
+                return                                         # le suivi prend le relais
+        await self.bouger(depart, doux=True)
+
+    # --- reconnaissance des visages ---
+    def boucle_reconnaissance(self):
+        """Thread : identifie les visages ~1,5 fois par seconde."""
+        cv2 = getattr(self.reco, "cv2", None)
+        while True:
+            time.sleep(1 / RECO_HZ)
+            det = self.camera.detecteur
+            if not (self.reco.ok and det and det.yunet is not None and self.camera.frame):
+                continue
+            bruts = list(det.bruts)
+            if not bruts:
+                continue
+            try:
+                img = cv2.imdecode(np.frombuffer(self.camera.frame, np.uint8), cv2.IMREAD_COLOR)
+                echelle = img.shape[1] / DETECT_RES[0]
+                bruts.sort(key=lambda f: -f[2] * f[3])
+                trouves = []
+                for f in bruts[:3]:
+                    v = self.reco.empreinte(img, f, echelle)
+                    if self.enregistrement and f is bruts[0]:
+                        self.enregistrement["empreintes"].append(v)
+                    nom, _ = self.reco.identifier(v)
+                    if nom:
+                        cx = (f[0] + f[2] / 2) / DETECT_RES[0]
+                        cy = (f[1] + f[3] / 2) / DETECT_RES[1]
+                        trouves.append((cx, cy, nom, time.monotonic()))
+                self.reconnus = trouves
+                if trouves and self.loop:
+                    self.loop.call_soon_threadsafe(self.personnes_vues, [t[2] for t in trouves])
+            except Exception as e:
+                print("⚠️ Reconnaissance :", e)
+                time.sleep(2)
+
+    def personnes_vues(self, noms):
+        t = time.monotonic()
+        for nom in noms:
+            nouveau = t - self.vus.get(nom, 0) > PRESENT_S
+            self.vus[nom] = t
+            if nouveau:
+                print(f"🧑 Reconnu : {nom}")
+            if (t - self.salues.get(nom, -1e9) > SALUT_APRES_S and t - self.debut > 15 and self.agent()
+                    and self.etat == "listening" and not self.tour and not self.appuye):
+                self.salues[nom] = t
+                asyncio.ensure_future(self.rpc_agent("personne", nom))
+
+    def presents(self):
+        t = time.monotonic()
+        return [n for n, quand in self.vus.items() if t - quand < PRESENT_S]
+
+    async def rpc_agent(self, methode, payload=""):
+        a = self.agent()
+        if not a:
+            return None
+        try:
+            return await self.room.local_participant.perform_rpc(
+                destination_identity=a.identity, method=methode, payload=payload, response_timeout=10)
+        except Exception as e:
+            print(f"⚠️ RPC {methode} :", e)
+            return None
+
+    def etat_visages_connus(self, msg=None):
+        return {"type": "connus", "noms": sorted(self.reco.connus), "ok": self.reco.ok,
+                "presents": self.presents(), **({"msg": msg} if msg is not None else {})}
+
+    async def enregistrer_visage(self, nom):
+        nom = nom.strip()[:40]
+        if not nom:
+            return await self.diffuser(self.etat_visages_connus("Écris d'abord un prénom"))
+        if not self.reco.ok:
+            return await self.diffuser(self.etat_visages_connus("Reconnaissance pas prête (modèle en téléchargement ?)"))
+        if self.enregistrement:
+            return
+        if len(self.derniers_visages) != 1:
+            return await self.diffuser(self.etat_visages_connus(
+                "Il faut exactement un visage devant la caméra" if self.derniers_visages else "Aucun visage détecté"))
+        self.enregistrement = {"nom": nom, "empreintes": []}
+        await self.diffuser(self.etat_visages_connus(f"📸 Regarde la caméra, {nom}... bouge un peu la tête"))
+        fin = time.monotonic() + 10
+        while len(self.enregistrement["empreintes"]) < ECHANTILLONS and time.monotonic() < fin:
+            await asyncio.sleep(0.3)
+        empreintes, self.enregistrement = self.enregistrement["empreintes"], None
+        if len(empreintes) < 3:
+            return await self.diffuser(self.etat_visages_connus("❌ Visage pas assez visible, réessaie"))
+        self.reco.ajouter(nom, empreintes)
+        self.salues[nom] = time.monotonic()           # pas de salutation juste après l'enregistrement
+        print(f"🧑 Visage enregistré : {nom} ({len(empreintes)} images)")
+        await self.diffuser(self.etat_visages_connus(f"✅ {nom} enregistré"))
+
+    # --- mémoire (fichier partagé avec agent.py) ---
+    @staticmethod
+    def lire_memoire():
+        try:
+            with open(FICHIER_MEMOIRE) as f:
+                return [m for m in json.load(f) if isinstance(m, dict) and m.get("texte")]
+        except Exception:
+            return []
+
+    def etat_memoire(self):
+        return {"type": "memoire", "souvenirs": self.lire_memoire()}
+
+    async def commande_memoire(self, d):
+        liste = self.lire_memoire()
+        if d.get("action") == "ajouter" and str(d.get("texte", "")).strip():
+            liste.append({"texte": str(d["texte"]).strip()[:300], "date": time.strftime("%d/%m/%Y")})
+        elif d.get("action") == "supprimer":
+            i = d.get("index")
+            if isinstance(i, int) and 0 <= i < len(liste):
+                liste.pop(i)
+        else:
+            return
+        tmp = FICHIER_MEMOIRE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(liste, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, FICHIER_MEMOIRE)
+        await self.rpc_agent("memoire")
+        await self.diffuser(self.etat_memoire())
+
+    # --- minuteurs, rappels, alarmes ---
+    @staticmethod
+    def charger_rappels():
+        try:
+            with open(FICHIER_RAPPELS) as f:
+                return [r for r in json.load(f) if "quand" in r]
+        except Exception:
+            return []
+
+    def sauver_rappels(self):
+        tmp = FICHIER_RAPPELS + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.rappels, f, ensure_ascii=False)
+        os.replace(tmp, FICHIER_RAPPELS)
+
+    @staticmethod
+    def decrire_duree(s):
+        s = int(round(s))
+        h, m, sec = s // 3600, s % 3600 // 60, s % 60
+        if h:
+            return f"{h} h {m:02d}"
+        if m:
+            return f"{m} min" + (f" {sec} s" if sec and m < 10 else "")
+        return f"{sec} s"
+
+    def ajouter_rappel(self, d):
+        import datetime as dt
+        maintenant = time.time()
+        type_ = d.get("type") if d.get("type") in ("minuteur", "rappel", "alarme") else "rappel"
+        texte = str(d.get("texte") or "").strip()[:200]
+        if d.get("dans"):
+            quand = maintenant + max(1.0, float(d["dans"]))
+        elif d.get("heure"):
+            m = re.match(r"^\s*(\d{1,2})\s*[:hH]\s*(\d{2})?", str(d["heure"]))
+            if not m:
+                return "Heure illisible : donne-la au format HH:MM."
+            h, mi = int(m.group(1)), int(m.group(2) or 0)
+            if not (0 <= h < 24 and 0 <= mi < 60):
+                return "Heure invalide."
+            if d.get("date"):
+                try:
+                    jour = dt.date.fromisoformat(str(d["date"]))
+                except ValueError:
+                    return "Date illisible : donne-la au format AAAA-MM-JJ."
+            else:
+                jour = dt.date.today()
+            cible = dt.datetime.combine(jour, dt.time(h, mi))
+            if not d.get("date") and cible.timestamp() <= maintenant:
+                cible += dt.timedelta(days=1)
+            quand = cible.timestamp()
+            if quand <= maintenant:
+                return "Cette heure est déjà passée."
+        else:
+            return "Il faut une durée ou une heure."
+        n = max([r["id"] for r in self.rappels] + [0]) + 1
+        self.rappels.append({"id": n, "type": type_, "texte": texte, "quand": quand})
+        self.rappels.sort(key=lambda r: r["quand"])
+        self.sauver_rappels()
+        heure = time.strftime("%H:%M", time.localtime(quand))
+        jour = "" if time.strftime("%d", time.localtime(quand)) == time.strftime("%d") else \
+            " demain" if quand - maintenant < 2 * 86400 else time.strftime(" le %d/%m", time.localtime(quand))
+        print(f"⏰ {type_.capitalize()} n°{n} : {texte or '-'} à {heure}{jour}")
+        asyncio.ensure_future(self.diffuser(self.etat_rappels()))
+        dans = self.decrire_duree(quand - maintenant)
+        if type_ == "minuteur":
+            return f"Minuteur réglé : {dans}{' pour ' + texte if texte else ''} (sonnera à {heure})."
+        if type_ == "alarme":
+            return f"Alarme réglée à {heure}{jour}{' : ' + texte if texte else ''} (dans {dans})."
+        return f"Rappel programmé à {heure}{jour} : {texte or 'rappel'} (dans {dans})."
+
+    def lister_rappels(self):
+        if not self.rappels:
+            return "Aucun minuteur, rappel ou alarme en cours."
+        maintenant = time.time()
+        return " ; ".join(f"n°{r['id']} {r['type']}{' « ' + r['texte'] + ' »' if r['texte'] else ''} à "
+                          f"{time.strftime('%H:%M', time.localtime(r['quand']))} "
+                          f"(dans {self.decrire_duree(r['quand'] - maintenant)})" for r in self.rappels)
+
+    def annuler_rappel(self, numero=None, texte=None):
+        avant = len(self.rappels)
+        if numero:
+            self.rappels = [r for r in self.rappels if r["id"] != int(numero)]
+        elif texte and texte.strip().lower() in ("tous", "tout", "toutes"):
+            self.rappels = []
+        elif texte:
+            t = musique.normaliser(texte)
+            self.rappels = [r for r in self.rappels if t not in musique.normaliser(r["texte"] + " " + r["type"])]
+        n = avant - len(self.rappels)
+        if not n:
+            return "Rien à annuler avec ces indications. " + self.lister_rappels()
+        self.sauver_rappels()
+        asyncio.ensure_future(self.diffuser(self.etat_rappels()))
+        return f"Annulé ({n})."
+
+    async def rpc_rappel(self, d):
+        a = d.get("action")
+        if a == "ajouter":
+            return self.ajouter_rappel(d)
+        if a == "lister":
+            return self.lister_rappels()
+        if a == "annuler":
+            return self.annuler_rappel(d.get("numero"), d.get("texte"))
+        return "Action inconnue."
+
+    def etat_rappels(self):
+        return {"type": "rappels", "liste": self.rappels, "maintenant": time.time()}
+
+    def son_alarme(self, type_):
+        s = lambda ms: bytes(int(RATE * ms / 1000) * 2)
+        if type_ == "minuteur":
+            motif = self.ton(1320, 110, 0.3) + s(70) + self.ton(1320, 110, 0.3) + s(70) + self.ton(1760, 200, 0.3)
+        elif type_ == "alarme":
+            motif = b"".join(self.ton(f, 140, 0.35) + s(40) for f in (988, 1319, 988, 1319))
+        else:
+            motif = self.ton(784, 160, 0.25) + s(40) + self.ton(1047, 260, 0.25, 1175)
+        repetitions = 4 if type_ == "alarme" else 2
+        return (motif + s(450)) * repetitions
+
+    async def surveiller_rappels(self):
+        # rappels manqués pendant que le robot était éteint
+        t = time.time()
+        rates = [r for r in self.rappels if r["quand"] < t - RAPPEL_RETARD_MAX]
+        if rates:
+            print(f"⏰ {len(rates)} rappel(s) manqué(s) depuis longtemps, ignoré(s)")
+            self.rappels = [r for r in self.rappels if r not in rates]
+            self.sauver_rappels()
+        while True:
+            await asyncio.sleep(1)
+            t = time.time()
+            dus = [r for r in self.rappels if r["quand"] <= t]
+            if not dus:
+                continue
+            self.rappels = [r for r in self.rappels if r["quand"] > t]
+            self.sauver_rappels()
+            await self.diffuser(self.etat_rappels())
+            for r in dus:
+                await self.sonner(r, retard=t - r["quand"] > 60)
+
+    async def sonner(self, r, retard=False):
+        print(f"⏰ Ça sonne : {r['type']} {r['texte'] or ''}")
+        self.yeux.alerte_fin = time.monotonic() + ALERTE_S
+        await self.diffuser(self.etat_yeux())
+        await self.diffuser({"type": "alerte", "texte": f"⏰ {r['type'].capitalize()} {r['texte']}".strip()})
+        self.effets += self.son_alarme(r["type"])
+        attente = len(self.effets) / 2 / RATE
+        await asyncio.sleep(attente + 0.3)
+        fin = time.monotonic() + 20                       # laisse finir une question en cours
+        while (self.tour or self.appuye) and time.monotonic() < fin:
+            await asyncio.sleep(0.3)
+        await self.rpc_agent("annonce", json.dumps({"type": r["type"], "texte": r["texte"], "retard": retard}))
+
+    def arreter_alerte(self):
+        if time.monotonic() < self.yeux.alerte_fin:
+            self.yeux.alerte_fin = 0.0
+            asyncio.ensure_future(self.diffuser(self.etat_yeux()))
 
     # --- mise à jour depuis la page (git pull + redémarrage) ---
     async def mettre_a_jour(self):
@@ -1789,6 +2388,8 @@ class Client:
 
     # --- appuyer pour parler ---
     async def appuyer(self, on, auto=False):
+        if on:
+            self.arreter_alerte()
         if not auto:
             self.tour = None                           # le bouton reprend la main
         if on == self.appuye:
@@ -1831,6 +2432,8 @@ class Client:
         if IGNORER_SI_PARLE and self.etat == "speaking":
             return
         print("🗣️ Mot-clé entendu")
+        self.arreter_alerte()
+        asyncio.ensure_future(self.se_tourner())
         await self.demarrer_tour()
 
     async def ouvrir_tour_suite(self):
@@ -2324,6 +2927,10 @@ class Client:
         await ws.send_json(self.etat_voix())
         await ws.send_json({"type": "version", "texte": self.version_texte})
         await ws.send_json(self.etat_acces())
+        await ws.send_json(self.etat_visages_connus())
+        await ws.send_json(self.etat_memoire())
+        await ws.send_json(self.etat_rappels())
+        await ws.send_json({"type": "vivant", "on": self.vivant})
         await ws.send_json(await self.etat_wifi())
         await ws.send_json({"type": "suivi", "on": self.suivi})
         await ws.send_json({"type": "motcle", "on": self.mot_cle_actif and self.mot_cle.ok})
@@ -2360,6 +2967,30 @@ class Client:
                         continue
                     self.enregistrer_reglages()
                     await self.diffuser({"type": "volume", "valeur": self.volume})
+                elif d.get("type") == "vivant":
+                    self.vivant = bool(d.get("on"))
+                    self.enregistrer_reglages()
+                    print("🤖 Mouvements naturels", "activés" if self.vivant else "désactivés")
+                    await self.diffuser({"type": "vivant", "on": self.vivant})
+                elif d.get("type") == "geste":
+                    asyncio.ensure_future(self.geste(str(d.get("nom"))))
+                elif d.get("type") == "visage":
+                    if d.get("action") == "enregistrer":
+                        asyncio.ensure_future(self.enregistrer_visage(str(d.get("nom") or "")))
+                    elif d.get("action") == "supprimer":
+                        self.reco.supprimer(str(d.get("nom")))
+                        await self.diffuser(self.etat_visages_connus(f"{d.get('nom')} oublié"))
+                elif d.get("type") == "memoire":
+                    asyncio.ensure_future(self.commande_memoire(d))
+                elif d.get("type") == "rappel":
+                    if d.get("action") == "annuler":
+                        self.annuler_rappel(numero=d.get("id"))
+                    elif d.get("action") == "ajouter":
+                        r = self.ajouter_rappel({"type": "minuteur" if not d.get("texte") else "rappel",
+                                                 "dans": float(d.get("minutes") or 0) * 60, "texte": d.get("texte")})
+                        await self.diffuser({"type": "rappel_msg", "msg": r})
+                    elif d.get("action") == "stop":
+                        self.arreter_alerte()
                 elif d.get("type") == "wifi":
                     asyncio.ensure_future(self.commande_wifi(d))
                 elif d.get("type") == "acces":
@@ -2435,6 +3066,10 @@ class Client:
         journal.abonne = lambda e: self.loop.call_soon_threadsafe(self.logs_attente.append, e)
         threading.Thread(target=journal.suivre_agent, daemon=True).start()
         asyncio.ensure_future(self.envoyer_logs())
+        self.debut = time.monotonic()
+        asyncio.ensure_future(self.animer_tete())
+        asyncio.ensure_future(self.surveiller_rappels())
+        threading.Thread(target=self.boucle_reconnaissance, daemon=True).start()
 
         # serveur web en premier, pour suivre le calibrage
         app = web.Application(client_max_size=10 * 1024 ** 2)      # imports de sons jusqu'à 10 Mo
@@ -2552,6 +3187,22 @@ class Client:
         @room.local_participant.register_rpc_method("photo")
         async def _rpc_photo(data: rtc.RpcInvocationData) -> str:
             return await self.envoyer_photo(data.caller_identity)
+
+        @room.local_participant.register_rpc_method("geste")
+        async def _rpc_geste(data: rtc.RpcInvocationData) -> str:
+            asyncio.ensure_future(self.geste(data.payload))
+            return "ok"
+
+        @room.local_participant.register_rpc_method("presents")
+        async def _rpc_presents(data: rtc.RpcInvocationData) -> str:
+            return ", ".join(self.presents())
+
+        @room.local_participant.register_rpc_method("rappel")
+        async def _rpc_rappel(data: rtc.RpcInvocationData) -> str:
+            try:
+                return await self.rpc_rappel(json.loads(data.payload or "{}"))
+            except Exception as e:
+                return f"Erreur : {e}"
 
         @room.local_participant.register_rpc_method("volume")
         async def _rpc_volume(data: rtc.RpcInvocationData) -> str:
