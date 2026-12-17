@@ -131,3 +131,16 @@ Le service redémarre tout seul après 10 s s'il plante ou si le réseau n'est p
   Toutes les 5 min, si personne n'est connecté au point d'accès, il réessaie les réseaux connus.
 - La tuile **Accès IA** permet de tester et remplacer l'URL, la clé et le secret LiveKit (`agent/.env.local`).
   Le robot démarre même sans identifiants valides : la page reste utilisable pour les corriger.
+
+## Bluetooth et AirPlay
+
+```bash
+./sansfil/installer.sh && sudo reboot     # une seule fois
+```
+
+Puis coche **Bluetooth** et/ou **AirPlay** dans la tuile « Bluetooth et AirPlay » de la page (choix enregistré).
+
+- **Bluetooth** : appareil « C-3PO », code **2376** (à changer dans `sansfil/installer.sh` et `PIN_BLUETOOTH` dans `agent/client.py`).
+- **AirPlay** : « C-3PO » apparaît dans le menu AirPlay de l'iPhone quand il est sur le même Wi-Fi.
+- Le son passe par le mixeur du robot (volume musique, baisse quand C-3PO écoute ou parle) ;
+  « C-3PO, arrête la musique » coupe le son du téléphone jusqu'à sa prochaine pause.

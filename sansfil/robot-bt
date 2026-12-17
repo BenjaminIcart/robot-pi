@@ -1,0 +1,41 @@
+#!/bin/bash
+# Aide root pour le Bluetooth du robot (installée dans /usr/local/sbin/robot-bt par sansfil/installer.sh).
+#   robot-bt activer     visible et appairable sous « C-3PO », code PIN demandé au téléphone
+#   robot-bt desactiver  invisible, déconnecte les appareils
+#   robot-bt confiance   fait confiance aux appareils appairés (reconnexion automatique)
+NOM="C-3PO"
+HCI=hci0
+bt() { timeout 10 bluetoothctl "$@" >/dev/null 2>&1; }
+case "$1" in
+  activer)
+    rfkill unblock bluetooth 2>/dev/null
+    systemctl start bluetooth
+    for s in bluealsa bluealsad; do systemctl start $s 2>/dev/null; done
+    # code PIN « à l'ancienne » : il faut couper le Secure Simple Pairing
+    btmgmt -i $HCI power off >/dev/null 2>&1
+    btmgmt -i $HCI ssp off >/dev/null 2>&1
+    btmgmt -i $HCI bredr on >/dev/null 2>&1
+    btmgmt -i $HCI name "$NOM" >/dev/null 2>&1
+    btmgmt -i $HCI class 4 5 >/dev/null 2>&1      # audio / haut-parleur
+    btmgmt -i $HCI power on >/dev/null 2>&1
+    bt power on
+    bt system-alias "$NOM"
+    bt discoverable-timeout 0
+    bt pairable on
+    bt discoverable on
+    systemctl start robot-bt-agent
+    echo "ok"
+    ;;
+  desactiver)
+    bt discoverable off
+    bt pairable off
+    for mac in $(timeout 10 bluetoothctl devices Connected 2>/dev/null | awk '{print $2}'); do bt disconnect "$mac"; done
+    systemctl stop robot-bt-agent
+    echo "ok"
+    ;;
+  confiance)
+    for mac in $(timeout 10 bluetoothctl devices Paired 2>/dev/null | awk '{print $2}'); do bt trust "$mac"; done
+    echo "ok"
+    ;;
+  *) echo "usage : robot-bt activer|desactiver|confiance"; exit 1 ;;
+esac

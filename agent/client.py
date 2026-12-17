@@ -829,6 +829,9 @@ PAGE = """<!DOCTYPE html>
   @keyframes alerteOeil { 0% { box-shadow:inset 0 0 22px var(--rouge), 0 0 18px var(--rouge); } 50% { box-shadow:none; } }
   .boite .etiquette { position:absolute; left:-2px; bottom:100%; margin-bottom:4px; padding:2px 8px; border-radius:6px;
           background:var(--or); color:#241a05; font-size:12px; font-weight:700; white-space:nowrap; }
+  .coche { display:flex; gap:12px; align-items:flex-start; padding:10px 0; border-bottom:1px dashed #ffffff0d; cursor:pointer; }
+  .coche input { width:20px; height:20px; margin:2px 0 0; accent-color:var(--or); cursor:pointer; flex:none; }
+  .coche small { display:block; color:var(--doux); font-size:12px; margin-top:2px; }
   .ligne-liste { display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 -8px; border-radius:10px; }
   .ligne-liste:hover { background:#ffffff06; }
   .ligne-liste .txt { flex:1; min-width:0; }
@@ -979,6 +982,15 @@ PAGE = """<!DOCTYPE html>
         <div class="yeux"><div class="oeil" id="o_g"></div><div class="oeil d" id="o_d"></div></div>
         <div class="info"><span>Mode</span><span class="val" id="yeuxmode">-</span></div>
         <div class="boutons" style="margin-bottom:0"><button class="b" id="testyeux">Tester la rotation</button></div>
+      </section>
+
+      <section class="carte" id="t_sansfil">
+        <h2>📡 Bluetooth et AirPlay</h2>
+        <label class="coche"><input type="checkbox" id="sf_bluetooth"><span><b>Bluetooth</b>
+          <small id="sf_bluetooth_msg">-</small></span></label>
+        <label class="coche"><input type="checkbox" id="sf_airplay"><span><b>AirPlay</b>
+          <small id="sf_airplay_msg">-</small></span></label>
+        <div class="petit" style="margin-top:6px">Le son du téléphone passe par le volume musique et baisse quand C-3PO écoute ou parle.</div>
       </section>
 
       <section class="carte" id="t_rappels">
@@ -1172,6 +1184,9 @@ function acces(action) {
 $("a_tester").onclick = () => acces("tester");
 $("a_save").onclick = () => acces("enregistrer");
 
+// ---------- Bluetooth / AirPlay ----------
+["bluetooth", "airplay"].forEach(c => $("sf_" + c).onchange = e => envoyer({ type: "sansfil", cle: c, on: e.target.checked }));
+
 // ---------- tête, visages, mémoire, rappels ----------
 $("vivant").onclick = () => envoyer({ type: "vivant", on: !$("vivant").classList.contains("on") });
 $("g_non").onclick = () => envoyer({ type: "geste", nom: "non" });
@@ -1273,6 +1288,8 @@ function connecter() {
       if (d.msg && d.msg.startsWith("✅ Enregistré")) { $("a_cle_in").value = ""; $("a_secret_in").value = ""; }
     }
     if (d.type === "vivant") $("vivant").classList.toggle("on", d.on);
+    if (d.type === "sansfil") ["bluetooth", "airplay"].forEach(c => {
+      $("sf_" + c).checked = d[c].on; $("sf_" + c + "_msg").textContent = d[c].msg; });
     if (d.type === "connus") {
       connus = d.noms;
       $("vc_liste").innerHTML = d.noms.length ? d.noms.map((n, i) => `<div class="ligne-liste"><span>${d.presents.includes(n) ? "🟢" : "⚪"}</span>
@@ -1534,9 +1551,75 @@ async def commande(*args, timeout=60):
     return p.returncode, out.decode(errors="replace").strip()
 
 
+def subprocess_absent(programme):
+    import shutil
+    return shutil.which(programme) is None
+
+
 def champs_nmcli(ligne):
     """Découpe une ligne « nmcli -t » (les « : » des valeurs sont échappés en « \\: »)."""
     return [c.replace("\\:", ":") for c in re.split(r"(?<!\\):", ligne)]
+
+
+# ---------- Bluetooth et AirPlay (installés par sansfil/installer.sh) ----------
+NOM_SANS_FIL = "C-3PO"
+PIN_BLUETOOTH = "2376"          # à changer aussi dans sansfil/installer.sh
+AIDE_BT = "/usr/local/sbin/robot-bt"
+SILENCE_FIN_S = 3.0             # s sans son reçu = le téléphone a arrêté de jouer
+
+
+class SourceExterne:
+    """Un programme qui sort du son 48 kHz mono s16 quand un téléphone joue (AirPlay, Bluetooth).
+    Le son va dans le canal musique du mixeur."""
+    def __init__(self, client, cle, titre, cmd):
+        self.client, self.cle, self.titre, self.cmd = client, cle, titre, cmd
+        self.proc, self.actif, self.muet, self.dernier = None, False, False, 0.0
+
+    async def tourner(self):
+        """Lance le programme et lit son son jusqu'à ce qu'il s'arrête."""
+        try:
+            self.proc = await asyncio.create_subprocess_exec(
+                *self.cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                start_new_session=True)
+        except FileNotFoundError as e:
+            print(f"⚠️ {self.cle} : programme absent ({e.filename}) — lance ./sansfil/installer.sh")
+            return
+        surveillance = asyncio.ensure_future(self._surveiller())
+        try:
+            while True:
+                data = await self.proc.stdout.read(4096)
+                if not data:
+                    break
+                if len(data) >= 2 and np.abs(np.frombuffer(data[:len(data) // 2 * 2], np.int16)).max() > 40:
+                    self.dernier = time.monotonic()        # vrai son (pas du silence)
+                elif not self.actif:
+                    continue
+                if not self.actif:
+                    self.actif = True
+                    await self.client.externe_debut(self)
+                c = self.client
+                if not self.muet and len(c.mus) < RATE * 2 // 2:      # son en direct : max 0,5 s d'avance
+                    c.mus += data
+        finally:
+            surveillance.cancel()
+            self.arreter()
+            if self.actif:
+                self.actif = False
+                await self.client.externe_fin(self)
+
+    async def _surveiller(self):
+        while True:
+            await asyncio.sleep(0.5)
+            if self.actif and time.monotonic() - self.dernier > SILENCE_FIN_S:
+                self.actif, self.muet = False, False
+                await self.client.externe_fin(self)
+
+    def arreter(self):
+        if self.proc and self.proc.returncode is None:
+            try:
+                os.killpg(self.proc.pid, 9)
+            except Exception:
+                pass
 
 
 class Client:
@@ -1581,6 +1664,10 @@ class Client:
         self.prochain_geste = 0.0
         self.prochain_regard = time.monotonic() + 40
         self.rappels = self.charger_rappels()
+        r = self.charger_reglages()
+        self.sans_fil = {"bluetooth": bool(r.get("bluetooth", False)), "airplay": bool(r.get("airplay", False))}
+        self.sans_fil_msg = {"bluetooth": "", "airplay": ""}
+        self.externes = {}               # clé -> SourceExterne en cours (airplay, bt:MAC)
         self.wifi_occupe = False
         self.maj_en_cours = False
         self.etat = "absent"
@@ -1622,7 +1709,8 @@ class Client:
         try:
             with open(FICHIER_REGLAGES, "w") as f:
                 json.dump({"volume": self.volume, "volume_musique": self.volume_musique,
-                           "voix": self.voix_choisie, "vivant": self.vivant}, f)
+                           "voix": self.voix_choisie, "vivant": self.vivant,
+                           "bluetooth": self.sans_fil["bluetooth"], "airplay": self.sans_fil["airplay"]}, f)
         except Exception as e:
             print("⚠️ Réglages non enregistrés :", e)
 
@@ -2181,6 +2269,123 @@ class Client:
             return r.stdout.strip()[:90] or "?"
         except Exception:
             return "?"
+
+    # --- Bluetooth et AirPlay ---
+    def etat_sans_fil(self):
+        def info(cle):
+            prefixe = "bt:" if cle == "bluetooth" else "airplay"
+            actifs = [s for k, s in self.externes.items() if k.startswith(prefixe) and s.actif]
+            if not self.sans_fil[cle]:
+                txt = "désactivé"
+            elif actifs:
+                txt = "▶ en lecture" + (" : " + actifs[0].titre.split(" : ", 1)[1] if " : " in actifs[0].titre else "")
+            elif self.sans_fil_msg[cle]:
+                txt = self.sans_fil_msg[cle]
+            elif cle == "bluetooth":
+                txt = f"visible sous « {NOM_SANS_FIL} » · code {PIN_BLUETOOTH}"
+            else:
+                txt = f"visible sous « {NOM_SANS_FIL} » sur le Wi-Fi"
+            return {"on": self.sans_fil[cle], "msg": txt}
+        return {"type": "sansfil", "bluetooth": info("bluetooth"), "airplay": info("airplay")}
+
+    async def regler_sans_fil(self, cle, on):
+        self.sans_fil[cle] = bool(on)
+        self.enregistrer_reglages()
+        print(f"📡 {cle.capitalize()} {'activé' if on else 'désactivé'}")
+        await self.appliquer_sans_fil(cle)
+
+    async def appliquer_sans_fil(self, cle):
+        self.sans_fil_msg[cle] = ""
+        if cle == "bluetooth":
+            code, sortie = await commande("sudo", "-n", AIDE_BT, "activer" if self.sans_fil[cle] else "desactiver",
+                                          timeout=40)
+            if code != 0 and self.sans_fil[cle]:
+                self.sans_fil_msg[cle] = ("⚠️ pas installé : lance ./sansfil/installer.sh sur le Pi"
+                                          if "password" in sortie or "sudo" in sortie or code == 1 else f"⚠️ {sortie[-120:]}")
+                print("⚠️ Bluetooth :", sortie[-200:])
+            if not self.sans_fil[cle]:
+                for k in [k for k in self.externes if k.startswith("bt:")]:
+                    self.externes.pop(k).arreter()
+        else:
+            src = self.externes.pop("airplay", None)
+            if src:
+                src.arreter()
+            if self.sans_fil[cle]:
+                asyncio.ensure_future(self.boucle_airplay())
+        await self.diffuser(self.etat_sans_fil())
+
+    async def boucle_airplay(self):
+        """shairport-sync sort le son AirPlay (44,1 kHz stéréo) ; sox le convertit pour le mixeur."""
+        if "airplay" in self.externes:
+            return
+        cmd = ["sh", "-c", f"exec shairport-sync -a '{NOM_SANS_FIL}' -o stdout 2>/dev/null | "
+               "sox -q --buffer 2048 -t raw -r 44100 -e signed -b 16 -c 2 - "
+               f"-t raw -r {RATE} -e signed -b 16 -c 1 -"]
+        while self.sans_fil["airplay"]:
+            if subprocess_absent("shairport-sync"):
+                self.sans_fil_msg["airplay"] = "⚠️ pas installé : lance ./sansfil/installer.sh sur le Pi"
+                await self.diffuser(self.etat_sans_fil())
+                return
+            src = SourceExterne(self, "airplay", "📱 AirPlay", cmd)
+            self.externes["airplay"] = src
+            print(f"📱 AirPlay prêt (« {NOM_SANS_FIL} »)")
+            await src.tourner()
+            if self.externes.get("airplay") is not src:      # désactivé entre-temps
+                return
+            self.externes.pop("airplay", None)
+            if self.sans_fil["airplay"]:
+                print("⚠️ AirPlay arrêté, relance dans 5 s")
+                await asyncio.sleep(5)
+
+    async def boucle_bluetooth(self):
+        """Repère les téléphones connectés en Bluetooth (bluez-alsa) et lit leur son."""
+        derniere_confiance = 0.0
+        while True:
+            await asyncio.sleep(3)
+            if not self.sans_fil["bluetooth"]:
+                continue
+            code, sortie = await commande("bluealsa-cli", "list-pcms", timeout=10)
+            if code != 0:
+                continue
+            macs = {m.replace("_", ":") for m in re.findall(r"dev_([0-9A-Fa-f_]{17})/a2dpsnk/source", sortie)}
+            for mac in macs:
+                cle = "bt:" + mac
+                if cle in self.externes:
+                    continue
+                _, info = await commande("bluetoothctl", "info", mac, timeout=10)
+                nom = re.search(r"^\s*(?:Alias|Name): (.+)$", info, re.M)
+                titre = "🔵 Bluetooth : " + (nom.group(1).strip() if nom else mac)
+                print(f"🔵 Connecté en Bluetooth : {titre.split(' : ', 1)[1]}")
+                src = SourceExterne(self, cle, titre, [
+                    "arecord", "-q", "-D", f"bluealsa:DEV={mac},PROFILE=a2dp", "-f", "S16_LE",
+                    "-r", str(RATE), "-c", "1", "-t", "raw"])
+                self.externes[cle] = src
+                asyncio.ensure_future(self._bt_lire(cle, src))
+            if time.monotonic() - derniere_confiance > 30:     # reconnexion automatique des appareils appairés
+                derniere_confiance = time.monotonic()
+                await commande("sudo", "-n", AIDE_BT, "confiance", timeout=30)
+
+    async def _bt_lire(self, cle, src):
+        await src.tourner()
+        if self.externes.get(cle) is src:
+            self.externes.pop(cle, None)
+            print(f"🔵 Bluetooth déconnecté : {src.titre.split(' : ', 1)[1]}")
+        await self.diffuser(self.etat_sans_fil())
+
+    async def externe_debut(self, src):
+        if self.mus_proc:                         # le téléphone remplace la musique en cours
+            await self.arreter_musique(annoncer=False)
+        self.titre_musique = src.titre
+        print(f"▶️ {src.titre}")
+        await self.diffuser(self.etat_musique())
+        await self.diffuser(self.etat_sans_fil())
+
+    async def externe_fin(self, src):
+        if self.titre_musique == src.titre and not self.mus_proc:
+            self.titre_musique = None
+            self.mus.clear()
+            await self.diffuser(self.etat_musique())
+        await self.diffuser(self.etat_sans_fil())
 
     # --- accès IA (identifiants LiveKit) ---
     def etat_acces(self, msg=None):
@@ -2873,6 +3078,9 @@ class Client:
             await self.diffuser(self.etat_musique())
 
     async def arreter_musique(self, annoncer=True):
+        for src in self.externes.values():          # téléphone en cours : on coupe le son jusqu'à sa pause
+            if src.actif:
+                src.muet = True
         for p in self.mus_annexes:
             if p.returncode is None:
                 p.kill()
@@ -2931,6 +3139,7 @@ class Client:
         await ws.send_json(self.etat_memoire())
         await ws.send_json(self.etat_rappels())
         await ws.send_json({"type": "vivant", "on": self.vivant})
+        await ws.send_json(self.etat_sans_fil())
         await ws.send_json(await self.etat_wifi())
         await ws.send_json({"type": "suivi", "on": self.suivi})
         await ws.send_json({"type": "motcle", "on": self.mot_cle_actif and self.mot_cle.ok})
@@ -2967,6 +3176,8 @@ class Client:
                         continue
                     self.enregistrer_reglages()
                     await self.diffuser({"type": "volume", "valeur": self.volume})
+                elif d.get("type") == "sansfil" and d.get("cle") in ("bluetooth", "airplay"):
+                    asyncio.ensure_future(self.regler_sans_fil(d["cle"], bool(d.get("on"))))
                 elif d.get("type") == "vivant":
                     self.vivant = bool(d.get("on"))
                     self.enregistrer_reglages()
@@ -3069,6 +3280,10 @@ class Client:
         self.debut = time.monotonic()
         asyncio.ensure_future(self.animer_tete())
         asyncio.ensure_future(self.surveiller_rappels())
+        asyncio.ensure_future(self.boucle_bluetooth())
+        for cle in ("bluetooth", "airplay"):
+            if self.sans_fil[cle]:
+                asyncio.ensure_future(self.appliquer_sans_fil(cle))
         threading.Thread(target=self.boucle_reconnaissance, daemon=True).start()
 
         # serveur web en premier, pour suivre le calibrage
@@ -3225,6 +3440,8 @@ class Client:
         await self.micro()
 
     def fermer(self):
+        for src in list(getattr(self, "externes", {}).values()):
+            src.arreter()
         ecrire_vie(True, self.systeme)                 # arrêt propre du client
         self.camera.arreter()
         if self.moteur:
