@@ -1046,6 +1046,10 @@ PAGE = """<!DOCTYPE html>
           <input class="champ" id="w_ssid" placeholder="Nom du réseau">
           <button class="b" id="w_scan" title="Chercher les réseaux">↻</button>
         </div>
+        <label class="coche" style="padding:6px 0;border:0"><input type="checkbox" id="w_ent"><span>Réseau avec identifiant
+          <small>école, entreprise, eduroam… (e-mail + mot de passe)</small></span></label>
+        <input class="champ" id="w_id" type="email" autocomplete="username" placeholder="Adresse e-mail / identifiant"
+               style="width:100%;margin-top:2px;display:none">
         <div style="display:flex;gap:8px;margin-top:8px">
           <input class="champ" id="w_mdp" type="password" placeholder="Mot de passe (vide si ouvert)">
           <button class="b or" id="w_go">Connecter</button>
@@ -1163,12 +1167,17 @@ function choisirWifi(i) {
   $("w_ssid").value = wifiListe[i].ssid; $("w_mdp").value = "";
   document.querySelectorAll(".wres").forEach((e, j) => e.classList.toggle("choisi", i === j));
   $("w_mdp").style.display = wifiListe[i].securise ? "" : "none";
-  (wifiListe[i].securise ? $("w_mdp") : $("w_go")).focus();
+  $("w_ent").checked = !!wifiListe[i].entreprise; majEnt();
+  (wifiListe[i].entreprise ? $("w_id") : wifiListe[i].securise ? $("w_mdp") : $("w_go")).focus();
 }
+function majEnt() { $("w_id").style.display = $("w_ent").checked ? "" : "none"; if ($("w_ent").checked) $("w_mdp").style.display = ""; }
+$("w_ent").onchange = majEnt;
 function connecterWifi() {
   const ssid = $("w_ssid").value.trim();
   if (!ssid) { $("w_msg").textContent = "Choisis ou écris un réseau"; return; }
-  envoyer({ type: "wifi", action: "connecter", ssid, mdp: $("w_mdp").value });
+  const identite = $("w_ent").checked ? $("w_id").value.trim() : "";
+  if ($("w_ent").checked && (!identite || !$("w_mdp").value)) { $("w_msg").textContent = "Il faut l'adresse e-mail et le mot de passe"; return; }
+  envoyer({ type: "wifi", action: "connecter", ssid, mdp: $("w_mdp").value, identite });
   $("w_mdp").value = "";
 }
 $("w_scan").onclick = () => { $("w_msg").textContent = "Recherche des réseaux..."; envoyer({ type: "wifi", action: "scanner" }); };
@@ -1274,7 +1283,7 @@ function connecter() {
         wifiListe = d.reseaux;
         $("w_liste").innerHTML = d.reseaux.length ? d.reseaux.map((r, i) => `<div class="wres" onclick="choisirWifi(${i})">
           <span class="barres">${barres(r.signal)}</span><span class="nom">${r.actuel ? "✓ " : ""}${echap(r.ssid)}</span>
-          <span class="petit">${r.securise ? "🔒" : "ouvert"}</span></div>`).join("")
+          <span class="petit">${r.entreprise ? "🔒 e-mail" : r.securise ? "🔒" : "ouvert"}</span></div>`).join("")
           : '<div class="petit">' + (d.ap ? "Pas de recherche possible en point d'accès : écris le nom du réseau." : "Aucun réseau trouvé.") + "</div>";
         if (d.msg === undefined) $("w_msg").textContent = "";
       }
@@ -2448,13 +2457,33 @@ class Client:
                 sig = int(sig) if sig.isdigit() else 0
                 if ssid not in reseaux or sig > reseaux[ssid]["signal"]:
                     reseaux[ssid] = {"ssid": ssid, "signal": sig, "securise": bool(secu and secu != "--"),
+                                     "entreprise": "802.1X" in secu,
                                      "actuel": use == "*"}
             etat["reseaux"] = sorted(reseaux.values(), key=lambda r: -r["signal"])[:25]
         if msg is not None:
             etat["msg"] = msg
         return etat
 
-    async def connecter_wifi(self, ssid, mdp):
+    async def connecter_entreprise(self, ssid, identite, mdp):
+        """Réseau « entreprise / école » (WPA2-Enterprise, 802.1X) : identifiant (souvent l'e-mail) + mot de passe.
+        Essaie PEAP/MSCHAPv2 (le plus courant), puis TTLS/PAP et TTLS/MSCHAPv2."""
+        code, sortie = 1, ""
+        for eap, phase2 in (("peap", "mschapv2"), ("ttls", "pap"), ("ttls", "mschapv2")):
+            await commande("sudo", "-n", "nmcli", "con", "delete", "id", ssid, timeout=15)
+            code, sortie = await commande(
+                "sudo", "-n", "nmcli", "con", "add", "type", "wifi", "ifname", "wlan0", "con-name", ssid,
+                "ssid", ssid, "wifi-sec.key-mgmt", "wpa-eap", "802-1x.eap", eap, "802-1x.phase2-auth", phase2,
+                "802-1x.identity", identite, "802-1x.password", mdp, "connection.autoconnect", "yes", timeout=20)
+            if code != 0:
+                return code, sortie
+            print(f"📶 Essai {eap.upper()}/{phase2.upper()}...")
+            open(WIFI_OCCUPE, "w").close()
+            code, sortie = await commande("sudo", "-n", "nmcli", "--wait", "40", "con", "up", "id", ssid, timeout=60)
+            if code == 0:
+                return code, sortie
+        return code, sortie
+
+    async def connecter_wifi(self, ssid, mdp, identite=""):
         if self.wifi_occupe or not ssid:
             return
         self.wifi_occupe = True
@@ -2473,10 +2502,13 @@ class Client:
                 await commande("sudo", "-n", "nmcli", "dev", "wifi", "rescan", timeout=15)
                 await asyncio.sleep(5)
             marque()
-            args = ["sudo", "-n", "nmcli", "--wait", "40", "dev", "wifi", "connect", ssid]
-            if mdp:
-                args += ["password", mdp]
-            code, sortie = await commande(*args, timeout=60)
+            if identite:
+                code, sortie = await self.connecter_entreprise(ssid, identite, mdp)
+            else:
+                args = ["sudo", "-n", "nmcli", "--wait", "40", "dev", "wifi", "connect", ssid]
+                if mdp:
+                    args += ["password", mdp]
+                code, sortie = await commande(*args, timeout=60)
             marque()
             if code == 0:
                 print(f"✅ Wi-Fi connecté à « {ssid} »")
@@ -2488,7 +2520,7 @@ class Client:
                     msg = "❌ Droits manquants : lance ./wifi/installer.sh sur le Pi"
                 else:
                     msg = "❌ Échec : " + (sortie.splitlines()[-1] if sortie else "erreur inconnue")
-                if not existait:                        # ne garde pas un profil au mauvais mot de passe
+                if not existait or identite:            # ne garde pas un profil au mauvais mot de passe
                     await commande("sudo", "-n", "nmcli", "con", "delete", "id", ssid, timeout=15)
                 if avant["ap"]:
                     print("📶 Retour au point d'accès du robot")
@@ -2506,7 +2538,8 @@ class Client:
         if action == "scanner":
             await self.diffuser(await self.etat_wifi(scanner=True))
         elif action == "connecter":
-            asyncio.ensure_future(self.connecter_wifi(str(d.get("ssid") or "").strip(), str(d.get("mdp") or "")))
+            asyncio.ensure_future(self.connecter_wifi(str(d.get("ssid") or "").strip(), str(d.get("mdp") or ""),
+                                                      str(d.get("identite") or "").strip()))
 
     # --- photo pour l'IA ---
     async def envoyer_photo(self, destinataire, texte=None):
