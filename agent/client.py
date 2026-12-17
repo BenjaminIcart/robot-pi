@@ -1588,12 +1588,13 @@ class SourceExterne:
         """Lance le programme et lit son son jusqu'à ce qu'il s'arrête."""
         try:
             self.proc = await asyncio.create_subprocess_exec(
-                *self.cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                *self.cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 start_new_session=True)
         except FileNotFoundError as e:
             print(f"⚠️ {self.cle} : programme absent ({e.filename}) — lance ./sansfil/installer.sh")
             return
         surveillance = asyncio.ensure_future(self._surveiller())
+        asyncio.ensure_future(self._erreurs())
         try:
             while True:
                 data = await self.proc.stdout.read(4096)
@@ -1615,6 +1616,19 @@ class SourceExterne:
             if self.actif:
                 self.actif = False
                 await self.client.externe_fin(self)
+
+    async def _erreurs(self):
+        """Affiche dans la console ce que le programme écrit en cas de problème."""
+        try:
+            while True:
+                l = await self.proc.stderr.readline()
+                if not l:
+                    return
+                l = l.decode(errors="replace").strip()
+                if l:
+                    print(f"   [{self.cle.split(':')[0]}] {l[:200]}")
+        except Exception:
+            pass
 
     async def _surveiller(self):
         while True:
@@ -2308,6 +2322,7 @@ class Client:
         if cle == "bluetooth":
             code, sortie = await commande("sudo", "-n", AIDE_BT, "activer" if self.sans_fil[cle] else "desactiver",
                                           timeout=40)
+            print(f"🔵 robot-bt : {sortie.strip()[-200:] or '(rien)'} (code {code})")
             if code != 0 and self.sans_fil[cle]:
                 self.sans_fil_msg[cle] = ("⚠️ pas installé : lance ./sansfil/installer.sh sur le Pi"
                                           if "password" in sortie or "sudo" in sortie or code == 1 else f"⚠️ {sortie[-120:]}")
@@ -2327,7 +2342,7 @@ class Client:
         """shairport-sync sort le son AirPlay (44,1 kHz stéréo) ; sox le convertit pour le mixeur."""
         if "airplay" in self.externes:
             return
-        cmd = ["sh", "-c", f"exec shairport-sync -a '{NOM_SANS_FIL}' -o stdout 2>/dev/null | "
+        cmd = ["sh", "-c", f"exec shairport-sync -a '{NOM_SANS_FIL}' -o stdout | "
                "sox -q --buffer 2048 -t raw -r 44100 -e signed -b 16 -c 2 - "
                f"-t raw -r {RATE} -e signed -b 16 -c 1 -"]
         while self.sans_fil["airplay"]:

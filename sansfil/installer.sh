@@ -9,7 +9,10 @@ PIN=2376
 
 echo "=== Paquets ==="
 sudo apt-get update -qq
-sudo apt-get install -y bluez bluez-tools bluez-alsa-utils shairport-sync alsa-utils rfkill
+sudo apt-get install -y bluez bluez-tools bluez-alsa-utils shairport-sync alsa-utils rfkill avahi-daemon avahi-utils
+# AirPlay 2 a besoin de nqptp (horloge) ; sans lui shairport-sync refuse de démarrer
+sudo apt-get install -y nqptp 2>/dev/null && sudo systemctl enable --now nqptp || echo "ℹ️ nqptp indisponible (AirPlay 1 seulement)"
+sudo systemctl enable --now avahi-daemon
 
 echo "=== AirPlay (shairport-sync, lancé par le robot lui-même) ==="
 # le service système enverrait le son directement à l'ampli, que le robot utilise déjà
