@@ -513,7 +513,7 @@ Dans l'ordre chronologique (utile pour ne pas les réintroduire) :
   officielle (5 V 3 A Pi 4, 5 V 5 A Pi 5) ; moteur toujours sur alim séparée.
 - Si la caméra n'est **pas** sur la tête : la logique de suivi doit devenir absolue.
 - Ajuster `MOT_CLE_MOTS/REGEX` si Vosk entend « C-3PO » autrement chez l'utilisateur.
-- Un service systemd pour lancer le robot au démarrage n'a pas été fait.
+- ~~Service systemd~~ : fait le 17/12 (`service.sh` + `robot-pi.service.modele`, `Restart=always`, SIGTERM traité comme Ctrl+C dans `client.py`). Non vérifié sur le Pi.
 
 ## 18. Méthode de travail (tests sans matériel, git)
 

@@ -107,3 +107,14 @@ Fixes sur la base, capteurs sur la partie qui tourne (à 180° l'un de l'autre) 
 - La fente pour les câbles limite la rotation à environ ±90° autour de l'avant.
 
 Avant de lancer `centrage.py`, tourne la tête à la main à peu près vers l'avant.
+
+## Lancement automatique au démarrage
+
+```bash
+./service.sh installer      # le robot démarre à chaque allumage du Pi
+./service.sh logs           # voir les messages en direct
+./service.sh arreter        # l'arrêter (pour lancer ./agent/lancer.sh à la main)
+./service.sh desinstaller   # ne plus le lancer au démarrage
+```
+
+Le service redémarre tout seul après 10 s s'il plante ou si le réseau n'est pas encore là.

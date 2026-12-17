@@ -1760,6 +1760,9 @@ def ip_locale():
 
 
 if __name__ == "__main__":
+    import signal
+    # systemd arrête le service avec SIGTERM : on le traite comme Ctrl+C pour arrêter proprement
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     client = Client()
     try:
         asyncio.run(client.lancer())

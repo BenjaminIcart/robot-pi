@@ -1,0 +1,17 @@
+[Unit]
+Description=Robot C-3PO (agent LiveKit + client)
+Wants=network-online.target
+After=network-online.target sound.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__DIR__
+ExecStart=__DIR__/agent/lancer.sh
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=10
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
