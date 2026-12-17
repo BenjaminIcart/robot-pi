@@ -580,6 +580,10 @@ PAGE = """<!DOCTYPE html>
   #console .warn { color:#f0b35a; }
   #console .err { color:#ff6b6b; }
   #console .h { color:#666; }
+  .photo { width:100%; max-width:1100px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .photo input { flex:1; min-width:180px; padding:9px; border-radius:8px; border:1px solid #555; background:#1a1a1a; color:#eee; font-size:14px; }
+  .flash { animation:flash .5s; }
+  @keyframes flash { 0% { filter:brightness(3); } 100% { filter:none; } }
   .vxl { display:flex; justify-content:space-between; align-items:center; gap:6px; line-height:1.5; padding:2px 0; }
   .vxl.on { color:#5dade2; }
   .vxl button { background:#2a2a2a; color:#ccc; border:1px solid #555; border-radius:6px; padding:2px 8px; margin-left:4px; cursor:pointer; font-size:12px; }
@@ -700,6 +704,11 @@ PAGE = """<!DOCTYPE html>
       <div>Visages : <b id="c_vis">0</b></div>
     </div>
   </div>
+  <div class="photo">
+    <input id="ph_texte" placeholder="Question sur ce que voit la caméra (facultatif)...">
+    <button class="b" id="ph_envoyer">📷 Envoyer la photo</button>
+    <span class="petit" id="ph_msg"></span>
+  </div>
   <div id="chat"></div>
   <div class="console">
     <div class="cbarre"><h3>Console</h3>
@@ -762,6 +771,10 @@ $("logpause").onclick = () => {
 $("logbas").onclick = () => { const c = $("console"); c.scrollTop = c.scrollHeight; };
 $("logeff").onclick = () => { logs = []; $("console").replaceChildren(); };
 
+function envoyerPhoto() { envoyer({ type: "photo", texte: $("ph_texte").value }); $("ph_texte").value = ""; $("ph_msg").textContent = ""; }
+$("ph_envoyer").onclick = envoyerPhoto;
+$("ph_texte").onkeydown = e => { if (e.key === "Enter") envoyerPhoto(); };
+
 function voixCmd(action, id) { envoyer({ type: "voix", action, id, phrase: $("vx_phrase").value }); }
 
 function connecter() {
@@ -794,6 +807,11 @@ function connecter() {
       $("mu_liste").innerHTML = d.fichiers.map(f => `<option value="${f.replace(/"/g, "&quot;")}">`).join("");
     }
     if (d.type === "musique_msg") $("mu_msg").textContent = d.msg;
+    if (d.type === "photo_msg") $("ph_msg").textContent = d.msg;
+    if (d.type === "photo_flash") {
+      const v = document.querySelector('img[src*="stream.mjpg"]');
+      if (v) { v.classList.remove("flash"); void v.offsetWidth; v.classList.add("flash"); }
+    }
     if (d.type === "voix") {
       if (!$("vx_phrase").value) $("vx_phrase").value = d.phrase;
       $("vx_liste").innerHTML = d.liste.map(v => `<div class="vxl${v.id === d.choisie ? " on" : ""}">
@@ -1148,6 +1166,33 @@ class Client:
     async def bouger(self, cible):
         await asyncio.to_thread(self.moteur.aller_angle, cible)
         await self.diffuser_moteur()
+
+    # --- photo pour l'IA ---
+    async def envoyer_photo(self, destinataire, texte=None):
+        """Envoie l'image actuelle de la caméra à l'agent (flux d'octets, topic "photo")."""
+        if not self.camera.ok or not self.camera.frame:
+            return "caméra indisponible"
+        attributs = {"mode": "page", "texte": texte[:500]} if texte is not None else {"mode": "demande"}
+        try:
+            await self.room.local_participant.send_bytes(
+                bytes(self.camera.frame), topic="photo", name="photo.jpg", mime_type="image/jpeg",
+                destination_identities=[destinataire], attributes=attributs)
+        except Exception as e:
+            return f"envoi impossible : {e}"
+        print(f"📷 Photo envoyée à l'IA ({len(self.camera.frame) // 1024} Ko)")
+        await self.diffuser({"type": "photo_flash"})
+        return "ok"
+
+    async def photo_depuis_page(self, texte):
+        a = self.agent()
+        if not a:
+            r = "agent absent"
+        else:
+            r = await self.envoyer_photo(a.identity, texte)
+        if r == "ok":
+            await self.diffuser({"type": "chat", "role": "user", "texte": "📷 " + (texte.strip() or "(photo)")})
+        else:
+            await self.diffuser({"type": "photo_msg", "msg": "⚠️ " + r})
 
     # --- voix du robot (préréglages de voix.py) ---
     def etat_voix(self, msg=None):
@@ -1775,6 +1820,8 @@ class Client:
                         continue
                     self.enregistrer_reglages()
                     await self.diffuser({"type": "volume", "valeur": self.volume})
+                elif d.get("type") == "photo":
+                    asyncio.ensure_future(self.photo_depuis_page(str(d.get("texte") or "")))
                 elif d.get("type") == "voix":
                     asyncio.ensure_future(self.commande_voix(
                         d.get("action"), d.get("id"), str(d.get("phrase") or "")))
@@ -1939,6 +1986,10 @@ class Client:
                 self.ecoute_suivante = 0.0
                 asyncio.ensure_future(self.ouvrir_tour_suite())
             return "ok"
+
+        @room.local_participant.register_rpc_method("photo")
+        async def _rpc_photo(data: rtc.RpcInvocationData) -> str:
+            return await self.envoyer_photo(data.caller_identity)
 
         @room.local_participant.register_rpc_method("volume")
         async def _rpc_volume(data: rtc.RpcInvocationData) -> str:

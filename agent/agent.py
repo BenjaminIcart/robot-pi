@@ -3,7 +3,7 @@
 Lancement :  python3 agent/agent.py start   (ou "dev" pour le rechargement auto)
 Le client (agent/client.py) envoie start_turn / end_turn quand on appuie sur le bouton.
 """
-import asyncio, json, os, time
+import asyncio, base64, json, os, re, time
 from datetime import datetime
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -15,6 +15,7 @@ from livekit.agents import (
     Agent, AgentServer, AgentSession, JobContext, ModelSettings, RunContext,
     TurnHandlingOptions, cli, function_tool, get_job_context, inference, room_io,
 )
+from livekit.agents.llm import ImageContent
 try:
     from livekit.plugins import noise_cancellation      # Krisp (LiveKit Cloud)
 except ImportError:
@@ -69,8 +70,54 @@ INSTRUCTIONS = (
     "dans ce cas seulement, appelle l'outil attendre_reponse pour qu'on puisse te répondre sans "
     "redire ton nom. Si tu peux deviner raisonnablement, fais-le au lieu de demander. "
     "Ne change JAMAIS le volume de ta propre initiative : utilise l'outil volume uniquement "
-    "quand on te demande explicitement de monter, baisser ou régler le son ou la musique."
+    "quand on te demande explicitement de monter, baisser ou régler le son ou la musique. "
+    "Tu as une caméra dans la tête : quand un message est accompagné d'une photo, c'est ce que "
+    "tu vois en ce moment devant toi. Réponds en t'appuyant dessus, en une ou deux phrases, "
+    "sans dire « sur la photo » (dis plutôt « je vois »)."
 )
+
+# Phrases qui font prendre une photo à la caméra avant de répondre
+VOIR = re.compile(r"\b(regarde\w*|vois|voit|voyez|voir|photo\w*|cam[ée]ra|montre\w*|devant toi|"
+                  r"qu'est-ce que c'est|c'est quoi (ça|ca|ce truc|cet objet)|décri\w*|lis|lire|"
+                  r"couleur|je porte|je tiens|j'ai dans la main|combien de doigts|de quoi j'ai l'air)\b",
+                  re.IGNORECASE)
+
+
+def sans_photos(chat_ctx):
+    """Retire les anciennes photos de l'historique (sinon elles sont renvoyées à chaque fois)."""
+    for item in chat_ctx.items:
+        if item.type == "message" and any(isinstance(c, ImageContent) for c in item.content):
+            item.content = [c if not isinstance(c, ImageContent) else "[photo]" for c in item.content]
+    return chat_ctx
+
+
+class Photos:
+    """Demande une photo au client (RPC) et la reçoit par un flux d'octets (topic "photo")."""
+    def __init__(self):
+        self.attente = None
+
+    def recue(self, jpeg, attributs):
+        url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+        if attributs.get("mode") == "page":
+            return url
+        if self.attente and not self.attente.done():
+            self.attente.set_result(url)
+        return None
+
+    async def prendre(self):
+        self.attente = asyncio.get_running_loop().create_future()
+        try:
+            r = await appeler_client("photo")
+            if r != "ok":
+                print("📷 Pas de photo :", r)
+                return None
+            return await asyncio.wait_for(self.attente, 5)
+        except Exception as e:
+            print("📷 Photo impossible :", e)
+            return None
+
+
+photos = Photos()
 
 SALUTATION = True       # le droïde annonce son réveil quand il rejoint la salle
 CLIENT_ID  = "robot-pi"  # identité du client du Pi dans la salle
@@ -172,6 +219,20 @@ class Droide(Agent):
     def __init__(self, effet) -> None:
         super().__init__(instructions=INSTRUCTIONS)
         self.effet = effet                      # effet sox du préréglage de voix actuel
+
+    async def on_user_turn_completed(self, turn_ctx, new_message):
+        texte = new_message.text_content or ""
+        if not VOIR.search(texte):
+            return
+        t0 = time.monotonic()
+        url = await photos.prendre()
+        if not url:
+            new_message.content.append("(Ta caméra ne répond pas : tu ne vois rien pour l'instant.)")
+            return
+        sans_photos(turn_ctx)
+        await self.update_chat_ctx(sans_photos(self.chat_ctx.copy()))
+        new_message.content.append(ImageContent(image=url))
+        print(f"📷 Photo jointe à la question ({time.monotonic() - t0:.1f} s)")
 
     async def tts_node(self, text, model_settings: ModelSettings):
         effet = self.effet                      # figé au début de chaque phrase
@@ -378,6 +439,28 @@ async def entrypoint(ctx: JobContext) -> None:
             print(f"⏱️ Transcription en {time.monotonic() - t0:.1f} s : {texte!r}")
         fut.add_done_callback(_fini)
         return "ok"
+
+    async def photo_de_la_page(url, texte):
+        texte = texte.strip() or "Regarde ça et dis-moi ce que tu vois."
+        session.interrupt()
+        c = sans_photos(droide.chat_ctx.copy())
+        c.add_message(role="user", content=[texte, ImageContent(image=url)])
+        await droide.update_chat_ctx(c)
+        print(f"📷 Photo envoyée depuis la page : {texte}")
+        session.generate_reply()
+
+    def sur_photo(reader, identite):
+        async def lire():
+            data = bytearray()
+            async for morceau in reader:
+                data += morceau
+            attributs = dict(reader.info.attributes or {})
+            url = photos.recue(bytes(data), attributs)
+            if url:
+                await photo_de_la_page(url, attributs.get("texte", ""))
+        asyncio.create_task(lire())
+
+    ctx.room.register_byte_stream_handler("photo", sur_photo)
 
     @ctx.room.local_participant.register_rpc_method("voix")
     async def rpc_voix(data: rtc.RpcInvocationData) -> str:

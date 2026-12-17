@@ -215,6 +215,7 @@ Deux processus Python tournent **sur le Pi**, reliés par une salle LiveKit Clou
     LLM : `reply_required = False`).
   - Les résultats d'actions réussies sont passés dans `CONFIRMER()` qui ajoute « Confirme en quelques
     mots, sans poser de question et sans appeler attendre_reponse » (très efficace contre les relances).
+- **Vision** (17/12) : si la phrase contient un mot de `VOIR` (regarde, tu vois, c'est quoi ça, lis, couleur…), `on_user_turn_completed` demande une photo (RPC `photo` → flux d'octets topic `photo`) et l'ajoute en `ImageContent` au message. Bouton « 📷 Envoyer la photo » + question sur la page : flux `photo` avec `mode=page`, l'agent ajoute le message image au contexte puis `generate_reply()`. Les anciennes photos sont remplacées par « [photo] » dans l'historique. Non vérifié sur le Pi (images via LiveKit Inference / gpt-4.1-mini notamment).
 - `SALUTATION = True` : `session.generate_reply(...)` annonce le réveil quand l'agent rejoint la salle.
 - `conversation_item_added` → `send_text(json {role, texte}, topic="robot-chat")` vers le client.
 - `end_turn` : `commit_user_turn(transcript_timeout=2.5, stt_flush_duration=1.0)` et log
@@ -255,6 +256,7 @@ Une seule boucle asyncio, avec des threads pour la caméra/détection, Vosk et l
 | agent → client | `volume` | JSON `{cible: general\|musique, action: monter\|baisser\|regler, valeur}` | règle, enregistre, renvoie les deux volumes |
 | agent → client | `ecouter_apres` | — | ouvre le micro dès que l'agent repasse à `listening` |
 | client → agent | `voix` | JSON `{id, tester, phrase}` | choisit ou essaie un préréglage de voix |
+| agent → client | `photo` | — | le client envoie l'image caméra actuelle (flux d'octets topic `photo`, attribut `mode=demande`) |
 
 `perform_rpc(..., response_timeout=15)` côté agent.
 
