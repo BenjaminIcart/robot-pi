@@ -1676,6 +1676,7 @@ class Client:
         self.logs_attente = []           # lignes de console à envoyer à la page
         self.code_sortie = 0             # 42 = lancer.sh relance tout (mise à jour)
         self.livekit = {"ok": False, "msg": "connexion..."}
+        self.sans_agent_depuis = None
         self.reco = Reconnaissance()
         self.reconnus = []               # [(centre_x, centre_y, nom, instant)] dernières reconnaissances
         self.vus = {}                    # prénom -> dernière fois vu
@@ -1819,6 +1820,9 @@ class Client:
             return
         await self.diffuser_moteur("🧭 Calibrage en cours...", occupe=True)
         ok = await asyncio.to_thread(self.moteur.calibrer)
+        if ok is False:                                # un raté arrive (pas perdu) : on réessaie une fois
+            print("🧭 Nouvel essai de calibrage...")
+            ok = await asyncio.to_thread(self.moteur.calibrer)
         if ok is None:
             return
         await self.diffuser_moteur("✅ Calibré, tête centrée" if ok else "❌ Aimant avant non trouvé : tourne la tête vers l'avant et recalibre")
@@ -2321,7 +2325,7 @@ class Client:
         self.sans_fil_msg[cle] = ""
         if cle == "bluetooth":
             code, sortie = await commande("sudo", "-n", AIDE_BT, "activer" if self.sans_fil[cle] else "desactiver",
-                                          timeout=40)
+                                          timeout=90)
             print(f"🔵 robot-bt : {sortie.strip()[-200:] or '(rien)'} (code {code})")
             if code != 0 and self.sans_fil[cle]:
                 self.sans_fil_msg[cle] = ("⚠️ pas installé : lance ./sansfil/installer.sh sur le Pi"
@@ -2620,16 +2624,47 @@ class Client:
         return None
 
     async def appeler_agent(self):
-        if self.agent() or time.monotonic() - self.dernier_appel < 20:
+        """Un seul agent dans la salle : en fait venir un s'il manque, retire les doublons
+        (sinon C-3PO répond deux fois)."""
+        if not self.room:
             return
-        self.dernier_appel = time.monotonic()
+        agents = [p for p in self.room.remote_participants.values()
+                  if p.kind == rtc.ParticipantKind.PARTICIPANT_KIND_AGENT]
+        t = time.monotonic()
+        if agents:
+            self.sans_agent_depuis = None
+            if len(agents) > 1:
+                garde = self.agent()
+                lk = api.LiveKitAPI(os.environ["LIVEKIT_URL"], os.environ["LIVEKIT_API_KEY"],
+                                    os.environ["LIVEKIT_API_SECRET"])
+                try:
+                    for a in agents:
+                        if a is not garde:
+                            await lk.room.remove_participant(api.RoomParticipantIdentity(room=SALLE, identity=a.identity))
+                            print(f"🧹 Agent en double retiré ({a.identity})")
+                except Exception as e:
+                    print("⚠️ Retrait de l'agent en double impossible :", e)
+                finally:
+                    await lk.aclose()
+            return
+        if self.sans_agent_depuis is None:
+            self.sans_agent_depuis = t
+        if t - self.dernier_appel < 20:
+            return
         lk = api.LiveKitAPI(os.environ["LIVEKIT_URL"], os.environ["LIVEKIT_API_KEY"],
                             os.environ["LIVEKIT_API_SECRET"])
         try:
+            demandes = [d for d in await lk.agent_dispatch.list_dispatch(SALLE) if d.agent_name == AGENT_NOM]
+            if demandes and t - self.sans_agent_depuis < 25:
+                return                                  # une demande existe déjà : l'agent arrive
+            for d in demandes:                          # demande restée sans réponse : on la remplace
+                await lk.agent_dispatch.delete_dispatch(d.id, SALLE)
+            self.dernier_appel = t
             await lk.agent_dispatch.create_dispatch(
                 api.CreateAgentDispatchRequest(agent_name=AGENT_NOM, room=SALLE))
             print("📨 Agent appelé dans la salle")
         except Exception as e:
+            self.dernier_appel = t
             print("⚠️ Appel de l'agent impossible :", e)
         finally:
             await lk.aclose()

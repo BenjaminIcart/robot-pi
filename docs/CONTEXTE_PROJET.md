@@ -516,6 +516,8 @@ Dans l'ordre chronologique (utile pour ne pas les réintroduire) :
     côté client sur le texte transcrit.
 26. **Rappui rapide pendant `FIN_DELAI`** renvoyait `start_turn` et effaçait la phrase → drapeau
     `fin_en_attente`, le rappui prolonge le même tour.
+28. **Deux agents dans la salle** (C-3PO répondait deux fois) : une demande d'agent (dispatch) restée d'un lancement précédent + une nouvelle → `appeler_agent` attend 25 s si une demande existe, remplace les demandes sans réponse, et retire les agents en double (`room.remove_participant`).
+29. **Bluetooth « délai dépassé »** : `bluetoothctl` bloquait dans `robot-bt` → réglages faits avec `btmgmt` (délais courts).
 27. **Trop de questions** (surtout après avoir lancé la musique) → consignes + `CONFIRMER()` sur les
     résultats d'actions.
 

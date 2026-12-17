@@ -3,39 +3,59 @@
 #   robot-bt activer     visible et appairable sous « C-3PO », code PIN demandé au téléphone
 #   robot-bt desactiver  invisible, déconnecte les appareils
 #   robot-bt confiance   fait confiance aux appareils appairés (reconnexion automatique)
+#   robot-bt etat        affiche l'état du contrôleur
+# Réglages faits avec btmgmt (direct au noyau, ne bloque pas) ; bluetoothctl seulement en complément,
+# avec un délai court.
 NOM="C-3PO"
 HCI=hci0
-bt() { timeout 10 bluetoothctl "$@" >/dev/null 2>&1; }
+mg() { timeout 5 btmgmt -i $HCI "$@" 2>&1 | tail -1; }
+bt() { timeout 4 bluetoothctl "$@" >/dev/null 2>&1; }
+
 case "$1" in
   activer)
     rfkill unblock bluetooth 2>/dev/null
     systemctl start bluetooth
     for s in bluealsa bluealsad; do systemctl start $s 2>/dev/null; done
-    # code PIN « à l'ancienne » : il faut couper le Secure Simple Pairing
-    btmgmt -i $HCI power off >/dev/null 2>&1
-    btmgmt -i $HCI ssp off >/dev/null 2>&1
-    btmgmt -i $HCI bredr on >/dev/null 2>&1
-    btmgmt -i $HCI name "$NOM" >/dev/null 2>&1
-    btmgmt -i $HCI class 4 5 >/dev/null 2>&1      # audio / haut-parleur
-    btmgmt -i $HCI power on >/dev/null 2>&1
-    bt power on
+    sleep 1
+    if ! timeout 5 btmgmt -i $HCI info >/dev/null 2>&1; then
+      echo "ERREUR : contrôleur Bluetooth $HCI introuvable (rfkill list / bluetooth désactivé dans config.txt ?)"
+      exit 2
+    fi
+    # code PIN « à l'ancienne » : il faut couper le Secure Simple Pairing (contrôleur éteint)
+    mg power off >/dev/null
+    echo "ssp off : $(mg ssp off)"
+    mg bredr on >/dev/null
+    mg name "$NOM" >/dev/null
+    mg class 4 5 >/dev/null                         # audio / haut-parleur
+    echo "power : $(mg power on)"
+    mg connectable on >/dev/null
+    mg bondable on >/dev/null 2>&1 || mg pairable on >/dev/null
+    echo "discov : $(mg discov on)"
+    # bluetoothd : alias et visibilité permanente (sans bloquer si bluetoothctl ne répond pas)
     bt system-alias "$NOM"
     bt discoverable-timeout 0
     bt pairable on
     bt discoverable on
-    systemctl start robot-bt-agent
+    systemctl restart robot-bt-agent
+    sleep 1
+    echo "agent PIN : $(systemctl is-active robot-bt-agent)"
     echo "ok"
     ;;
   desactiver)
+    for mac in $(timeout 4 bluetoothctl devices Connected 2>/dev/null | awk '{print $2}'); do bt disconnect "$mac"; done
+    mg discov off >/dev/null
     bt discoverable off
     bt pairable off
-    for mac in $(timeout 10 bluetoothctl devices Connected 2>/dev/null | awk '{print $2}'); do bt disconnect "$mac"; done
     systemctl stop robot-bt-agent
     echo "ok"
     ;;
   confiance)
-    for mac in $(timeout 10 bluetoothctl devices Paired 2>/dev/null | awk '{print $2}'); do bt trust "$mac"; done
+    for mac in $(timeout 4 bluetoothctl devices Paired 2>/dev/null | awk '{print $2}'); do bt trust "$mac"; done
     echo "ok"
     ;;
-  *) echo "usage : robot-bt activer|desactiver|confiance"; exit 1 ;;
+  etat)
+    timeout 5 btmgmt -i $HCI info 2>&1
+    systemctl is-active bluetooth robot-bt-agent bluealsa bluealsad 2>/dev/null
+    ;;
+  *) echo "usage : robot-bt activer|desactiver|confiance|etat"; exit 1 ;;
 esac
