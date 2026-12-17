@@ -112,7 +112,7 @@ Avant de lancer `centrage.py`, tourne la tête à la main à peu près vers l'av
 
 ```bash
 ./service.sh installer      # le robot démarre à chaque allumage du Pi
-./service.sh logs           # voir les messages en direct
+./service.sh logs           # voir les messages en direct (aussi dans la Console de la page web)
 ./service.sh arreter        # l'arrêter (pour lancer ./agent/lancer.sh à la main)
 ./service.sh desinstaller   # ne plus le lancer au démarrage
 ```

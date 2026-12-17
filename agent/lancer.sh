@@ -9,7 +9,9 @@ if grep -q "ton-projet\|APIxxxxxxxx" .env.local; then
   echo "❌ agent/.env.local contient encore les valeurs d'exemple : mets tes identifiants LiveKit (cloud.livekit.io → Settings → Keys)"
   exit 1
 fi
-python3 agent.py start &
+export PYTHONUNBUFFERED=1
+# la sortie de l'agent va aussi dans agent.log, affiché dans la console de la page web
+python3 agent.py start > >(tee agent.log) 2>&1 &
 AGENT=$!
 trap "kill $AGENT 2>/dev/null" EXIT
 sleep 3

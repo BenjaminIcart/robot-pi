@@ -26,6 +26,92 @@ import musique                          # noqa: E402
 
 load_dotenv(os.path.join(BASE, ".env.local"))
 
+
+# ---------- Console : messages du client et de l'agent, affichés en direct sur la page ----------
+JOURNAL_AGENT = os.path.join(BASE, "agent.log")   # écrit par lancer.sh (sortie de agent.py)
+JOURNAL_TAILLE = 1500                              # lignes gardées en mémoire
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+class Journal:
+    def __init__(self):
+        import collections
+        self.lignes = collections.deque(maxlen=JOURNAL_TAILLE)
+        self.verrou = threading.Lock()
+        self.abonne = None                 # fonction appelée pour chaque nouvelle ligne
+
+    def ajouter(self, source, texte):
+        for l in texte.splitlines():
+            l = ANSI.sub("", l).rstrip()
+            if not l.strip():
+                continue
+            e = {"s": source, "t": time.strftime("%H:%M:%S"), "l": l[:2000]}
+            with self.verrou:
+                self.lignes.append(e)
+            if self.abonne:
+                try:
+                    self.abonne(e)
+                except Exception:
+                    pass
+
+    def tout(self):
+        with self.verrou:
+            return list(self.lignes)
+
+    def suivre_agent(self):
+        """Lit agent.log en continu (comme tail -f), y compris s'il est recréé."""
+        pos, reste, ident = 0, "", None
+        while True:
+            try:
+                st = os.stat(JOURNAL_AGENT)
+                if ident != st.st_ino or st.st_size < pos:     # nouveau fichier ou vidé
+                    pos, reste, ident = 0, "", st.st_ino
+                if st.st_size > pos:
+                    with open(JOURNAL_AGENT, "r", errors="replace") as f:
+                        f.seek(pos)
+                        morceau = f.read(1 << 20)
+                        pos = f.tell()
+                    reste += morceau
+                    if "\n" in reste:
+                        complet, reste = reste.rsplit("\n", 1)
+                        self.ajouter("agent", complet)
+            except FileNotFoundError:
+                pass
+            except Exception:
+                pass
+            time.sleep(0.3)
+
+
+class Copie:
+    """Remplace sys.stdout / sys.stderr : écrit normalement ET envoie les lignes au journal."""
+    def __init__(self, orig, journal):
+        self.orig, self.journal, self.reste, self.verrou = orig, journal, "", threading.Lock()
+
+    def write(self, texte):
+        try:
+            self.orig.write(texte)
+        except Exception:
+            pass
+        with self.verrou:
+            self.reste += texte
+            if "\n" not in self.reste:
+                return len(texte)
+            complet, self.reste = self.reste.rsplit("\n", 1)
+        self.journal.ajouter("client", complet)
+        return len(texte)
+
+    def flush(self):
+        try:
+            self.orig.flush()
+        except Exception:
+            pass
+
+    def __getattr__(self, nom):
+        return getattr(self.orig, nom)
+
+
+journal = Journal()
+
 MICRO       = "plughw:CARD=Audio,DEV=0"
 HP          = "plughw:CARD=MAX98357A,DEV=0"
 SALLE       = "robot-pi"
@@ -482,6 +568,17 @@ PAGE = """<!DOCTYPE html>
   input[type=range] { width:100%; }
   #chat { width:100%; max-width:1100px; max-height:35vh; overflow-y:auto; display:flex; flex-direction:column; gap:8px; }
   .msg { padding:10px 14px; border-radius:12px; font-size:15px; line-height:1.4; max-width:80%; }
+  .console { width:100%; max-width:1100px; background:#111; border:1px solid #333; border-radius:12px; padding:10px 12px; box-sizing:border-box; }
+  .cbarre { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; }
+  .cbarre h3 { font-size:13px; color:#999; font-weight:500; margin:0 8px 0 0; }
+  .cbarre input { background:#222; color:#eee; border:1px solid #444; border-radius:6px; padding:5px 8px; font-size:13px; flex:1; min-width:120px; }
+  .cbarre .b2 { background:#2a2a2a; color:#ccc; border:1px solid #555; border-radius:6px; padding:5px 10px; cursor:pointer; font-size:13px; }
+  .cbarre .b2.on { background:#2e86c1; color:#fff; }
+  #console { height:40vh; overflow-y:auto; margin:0; font:12px/1.45 ui-monospace,Consolas,monospace; color:#ccc; white-space:pre-wrap; word-break:break-word; }
+  #console .agent { color:#8ec5ff; }
+  #console .warn { color:#f0b35a; }
+  #console .err { color:#ff6b6b; }
+  #console .h { color:#666; }
   .etatgrille { width:100%; max-width:1100px; display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; }
   .tuile { background:#222; border:1px solid #333; border-radius:12px; padding:12px 14px; font-size:14px; line-height:1.8; }
   .tuile h3 { font-size:13px; color:#999; font-weight:500; margin:0 0 6px; }
@@ -595,6 +692,16 @@ PAGE = """<!DOCTYPE html>
     </div>
   </div>
   <div id="chat"></div>
+  <div class="console">
+    <div class="cbarre"><h3>Console</h3>
+      <div class="choix" id="logsrc"><button data-s="tout" class="on">Tout</button><button data-s="client">Client</button><button data-s="agent">Agent</button></div>
+      <input id="logfiltre" placeholder="Filtrer...">
+      <button class="b2" id="logpause">⏸ Pause</button>
+      <button class="b2" id="logbas">⤓ Bas</button>
+      <button class="b2" id="logeff">Effacer</button>
+    </div>
+    <pre id="console"></pre>
+  </div>
 <script>
 const $ = id => document.getElementById(id);
 const ETATS = { absent:"Robot absent (agent.py lancé ?)", initializing:"Démarrage...",
@@ -603,10 +710,54 @@ const ETATS = { absent:"Robot absent (agent.py lancé ?)", initializing:"Démarr
 let ws, appuye = false, glisse = false, reglageVol = false, reglageMus = false;
 const envoyer = o => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
 
+// ---------- console ----------
+let logs = [], logSrc = "tout", logPause = false, logFiltre = "";
+const ERR = /error|erreur|traceback|exception|❌|failed|échec/i, WARN = /warn|⚠️|attention/i;
+function ligneLog(e) {
+  const d = document.createElement("div");
+  d.className = e.s + (ERR.test(e.l) ? " err" : WARN.test(e.l) ? " warn" : "");
+  const h = document.createElement("span"); h.className = "h";
+  h.textContent = e.t + (e.s === "agent" ? " [agent] " : " ");
+  d.append(h, e.l);
+  return d;
+}
+const logVisible = e => (logSrc === "tout" || e.s === logSrc) && (!logFiltre || e.l.toLowerCase().includes(logFiltre));
+function redessinerLogs() {
+  const c = $("console"), f = document.createDocumentFragment();
+  logs.filter(logVisible).forEach(e => f.appendChild(ligneLog(e)));
+  c.replaceChildren(f); c.scrollTop = c.scrollHeight;
+}
+function ajouterLogs(lst, init) {
+  if (init) logs = [];
+  logs.push(...lst);
+  if (logs.length > 1500) logs.splice(0, logs.length - 1500);
+  if (logPause) return;
+  if (init) return redessinerLogs();
+  const c = $("console"), enBas = c.scrollHeight - c.scrollTop - c.clientHeight < 40;
+  lst.filter(logVisible).forEach(e => c.appendChild(ligneLog(e)));
+  while (c.childNodes.length > 1500) c.removeChild(c.firstChild);
+  if (enBas) c.scrollTop = c.scrollHeight;
+}
+document.querySelectorAll("#logsrc button").forEach(b => b.onclick = () => {
+  logSrc = b.dataset.s;
+  document.querySelectorAll("#logsrc button").forEach(x => x.classList.toggle("on", x === b));
+  redessinerLogs();
+});
+$("logfiltre").oninput = e => { logFiltre = e.target.value.trim().toLowerCase(); redessinerLogs(); };
+$("logpause").onclick = () => {
+  logPause = !logPause;
+  $("logpause").textContent = logPause ? "▶ Reprendre" : "⏸ Pause";
+  $("logpause").classList.toggle("on", logPause);
+  if (!logPause) redessinerLogs();
+};
+$("logbas").onclick = () => { const c = $("console"); c.scrollTop = c.scrollHeight; };
+$("logeff").onclick = () => { logs = []; $("console").replaceChildren(); };
+
 function connecter() {
   ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
   ws.onmessage = e => {
     const d = JSON.parse(e.data);
+    if (d.type === "log") { ajouterLogs(d.lignes, d.init); return; }
     if (d.type === "etat") { $("etat").textContent = ETATS[d.etat] || d.etat; $("parler").disabled = d.etat === "absent"; }
     if (d.type === "hp") $("hp").classList.toggle("on", d.on);
     if (d.type === "suivi") $("suivi").classList.toggle("on", d.on);
@@ -797,6 +948,7 @@ class Client:
             print("⚠️ Moteur indisponible :", e)
             self.moteur = None
         self.sockets = set()
+        self.logs_attente = []           # lignes de console à envoyer à la page
         self.etat = "absent"
         self.appuye = False
         self.fin_en_attente = False
@@ -1532,6 +1684,7 @@ class Client:
         await ws.prepare(request)
         self.sockets.add(ws)
         await ws.send_json({"type": "etat", "etat": self.etat})
+        await ws.send_json({"type": "log", "init": True, "lignes": journal.tout()})
         await ws.send_json({"type": "hp", "on": self.hp_actif})
         await ws.send_json({"type": "volume", "valeur": self.volume})
         await ws.send_json(self.etat_musique())
@@ -1619,8 +1772,20 @@ class Client:
                 await self.appuyer(False)
         return ws
 
+    async def envoyer_logs(self):
+        """Envoie les nouvelles lignes de console à la page, par paquets (5 fois/s)."""
+        while True:
+            await asyncio.sleep(0.2)
+            if self.logs_attente:
+                lot, self.logs_attente = self.logs_attente, []
+                if self.sockets:
+                    await self.diffuser({"type": "log", "lignes": lot})
+
     async def lancer(self):
         self.loop = asyncio.get_running_loop()
+        journal.abonne = lambda e: self.loop.call_soon_threadsafe(self.logs_attente.append, e)
+        threading.Thread(target=journal.suivre_agent, daemon=True).start()
+        asyncio.ensure_future(self.envoyer_logs())
 
         # serveur web en premier, pour suivre le calibrage
         app = web.Application(client_max_size=10 * 1024 ** 2)      # imports de sons jusqu'à 10 Mo
@@ -1763,6 +1928,8 @@ if __name__ == "__main__":
     import signal
     # systemd arrête le service avec SIGTERM : on le traite comme Ctrl+C pour arrêter proprement
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    sys.stdout = Copie(sys.stdout, journal)
+    sys.stderr = Copie(sys.stderr, journal)
     client = Client()
     try:
         asyncio.run(client.lancer())

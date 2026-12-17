@@ -394,6 +394,7 @@ Page unique servie par `client.py` (HTML/CSS/JS inline dans la constante `PAGE`)
   Yeux (mode + bouton test), Moteur, Système (température, CPU, RAM, alimentation via
   `vcgencmd get_throttled`, uptime), **Dernier redémarrage**, Vision (i/s caméra, détecteur, visages).
 - **Conversation** écrite.
+- **Console** en direct (sous la conversation) : sortie du client (`sys.stdout/stderr` remplacés par `Copie`) et de l'agent (`lancer.sh` écrit `agent/agent.log` avec `tee`, lu en continu par `Journal.suivre_agent`). 1500 lignes gardées, message WS `log {lignes, init}`, filtres Tout/Client/Agent, recherche, pause.
 - **Dernier redémarrage** (calculé une fois au lancement) : arrêt précédent « propre » / « brutal »
   d'après `journalctl -b -1` (marqueurs d'arrêt systemd), nombre d'alertes de sous-tension du noyau
   avant l'arrêt, 3 dernières erreurs, codes bruts (`/proc/device-tree/chosen/power/*`,
