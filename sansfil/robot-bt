@@ -17,8 +17,15 @@ case "$1" in
     systemctl start bluetooth
     for s in bluealsa bluealsad; do systemctl start $s 2>/dev/null; done
     sleep 1
+    if ! command -v btmgmt >/dev/null; then
+      echo "ERREUR : commande btmgmt absente (paquet bluez incomplet)"; exit 2
+    fi
+    if [ ! -e /sys/class/bluetooth/$HCI ]; then
+      echo "ERREUR : le système ne voit aucun contrôleur Bluetooth ($HCI) : désactivé dans config.txt (disable-bt) ou bloqué ?"
+      exit 2
+    fi
     if ! timeout 5 btmgmt -i $HCI info >/dev/null 2>&1; then
-      echo "ERREUR : contrôleur Bluetooth $HCI introuvable (rfkill list / bluetooth désactivé dans config.txt ?)"
+      echo "ERREUR : $HCI existe mais ne répond pas à btmgmt : $(timeout 5 btmgmt -i $HCI info 2>&1 | tail -1)"
       exit 2
     fi
     # code PIN « à l'ancienne » : il faut couper le Secure Simple Pairing (contrôleur éteint)
