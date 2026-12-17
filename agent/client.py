@@ -1551,7 +1551,8 @@ WIFI_OCCUPE = "/tmp/robot-wifi-occupe"  # le script de secours n'intervient pas 
 
 
 async def commande(*args, timeout=60):
-    p = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    p = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.DEVNULL,
+                                             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
         out, _ = await asyncio.wait_for(p.communicate(), timeout)
     except asyncio.TimeoutError:
@@ -2380,7 +2381,7 @@ class Client:
                 cle = "bt:" + mac
                 if cle in self.externes:
                     continue
-                _, info = await commande("bluetoothctl", "info", mac, timeout=10)
+                _, info = await commande("bluetoothctl", "--timeout", "2", "info", mac, timeout=10)
                 nom = re.search(r"^\s*(?:Alias|Name): (.+)$", info, re.M)
                 titre = "🔵 Bluetooth : " + (nom.group(1).strip() if nom else mac)
                 print(f"🔵 Connecté en Bluetooth : {titre.split(' : ', 1)[1]}")

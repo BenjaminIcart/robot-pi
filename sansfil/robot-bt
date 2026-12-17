@@ -8,8 +8,9 @@
 # avec un délai court.
 NOM="C-3PO"
 HCI=hci0
-mg() { timeout 5 btmgmt -i $HCI "$@" 2>&1 | tail -1; }
-bt() { timeout 4 bluetoothctl "$@" >/dev/null 2>&1; }
+# --timeout : sans terminal, btmgmt et bluetoothctl attendent indéfiniment après la commande
+mg() { timeout 6 btmgmt --timeout 2 -i $HCI "$@" </dev/null 2>&1 | grep -v -E "^\s*$|Waiting|\[mgmt" | tail -1; }
+bt() { timeout 6 bluetoothctl --timeout 2 "$@" </dev/null >/dev/null 2>&1; }
 
 case "$1" in
   activer)
@@ -22,10 +23,6 @@ case "$1" in
     fi
     if [ ! -e /sys/class/bluetooth/$HCI ]; then
       echo "ERREUR : le système ne voit aucun contrôleur Bluetooth ($HCI) : désactivé dans config.txt (disable-bt) ou bloqué ?"
-      exit 2
-    fi
-    if ! timeout 5 btmgmt -i $HCI info >/dev/null 2>&1; then
-      echo "ERREUR : $HCI existe mais ne répond pas à btmgmt : $(timeout 5 btmgmt -i $HCI info 2>&1 | tail -1)"
       exit 2
     fi
     # code PIN « à l'ancienne » : il faut couper le Secure Simple Pairing (contrôleur éteint)
@@ -49,7 +46,7 @@ case "$1" in
     echo "ok"
     ;;
   desactiver)
-    for mac in $(timeout 4 bluetoothctl devices Connected 2>/dev/null | awk '{print $2}'); do bt disconnect "$mac"; done
+    for mac in $(timeout 6 bluetoothctl --timeout 2 devices Connected </dev/null 2>/dev/null | awk '{print $2}'); do bt disconnect "$mac"; done
     mg discov off >/dev/null
     bt discoverable off
     bt pairable off
@@ -57,11 +54,11 @@ case "$1" in
     echo "ok"
     ;;
   confiance)
-    for mac in $(timeout 4 bluetoothctl devices Paired 2>/dev/null | awk '{print $2}'); do bt trust "$mac"; done
+    for mac in $(timeout 6 bluetoothctl --timeout 2 devices Paired </dev/null 2>/dev/null | awk '{print $2}'); do bt trust "$mac"; done
     echo "ok"
     ;;
   etat)
-    timeout 5 btmgmt -i $HCI info 2>&1
+    timeout 6 btmgmt --timeout 2 -i $HCI info </dev/null 2>&1
     systemctl is-active bluetooth robot-bt-agent bluealsa bluealsad 2>/dev/null
     ;;
   *) echo "usage : robot-bt activer|desactiver|confiance|etat"; exit 1 ;;
